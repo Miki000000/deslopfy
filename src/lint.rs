@@ -27,7 +27,6 @@ mod results;
 mod security;
 mod select_timer;
 mod test_rules;
-mod time;
 mod types;
 
 pub use paths::Uses;
@@ -194,7 +193,6 @@ impl Check for Builtin {
         hygiene::check(out, root, file.file_facts());
         test_rules::check(out, root, uses);
         collections::check(out, root);
-        time::check(out, root);
     }
 }
 
