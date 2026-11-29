@@ -3,6 +3,7 @@
 magic-number = "on"
 comment-without-why = "on"
 partial-cmp-unwrap = "on"
+duration-unit-mismatch = "on"
 
 [paths]
 # fixtures are snippets that violate rules on purpose
