@@ -742,6 +742,18 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
     *facts.fn_names.entry(fn_name).or_default() += 1;
 }
 
+/// Words that say a function turns a value into another form of itself, so a `fn load(p: String)
+/// -> Result<String>` that reads a file is not one just because the types match.
+const IDENTITY_NAME_WORDS: [&str; 7] = [
+    "canonical",
+    "normaliz",
+    "resolv",
+    "clean",
+    "expand",
+    "unescape",
+    "decode",
+];
+
 /// Notes a function that maps its first parameter to a `Result` of the same type.
 fn record_identity(facts: &mut CrateFacts, function: &ast::Fn, name: &str) {
     let squash = |text: String| -> String {
@@ -750,6 +762,10 @@ fn record_identity(facts: &mut CrateFacts, function: &ast::Fn, name: &str) {
             .collect::<String>()
             .replace("mut", "")
     };
+    let lower = name.to_lowercase();
+    if !IDENTITY_NAME_WORDS.iter().any(|word| lower.contains(word)) {
+        return;
+    }
     let Some(param) = function
         .param_list()
         .and_then(|list| list.params().next())

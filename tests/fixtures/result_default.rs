@@ -30,11 +30,14 @@ async fn awaited(tx: Sender, handle: Handle) {
     let flushed = tx.flush().await.unwrap_or_default(); //~ result-to-default
 }
 
-fn identity_is_not_a_default(p: PathBuf, path: PathBuf, other: PathBuf) {
+fn load(path: String) -> Result<String, Failure> { Ok(path) }
+
+fn identity_is_not_a_default(text: String, p: PathBuf, path: PathBuf, other: PathBuf) {
     let a = fs::canonicalize(&p).unwrap_or(p);
     let a2 = fs::canonicalize(&p).unwrap_or(p.clone());
     let b = fs::canonicalize(&p).unwrap_or(other); //~ result-to-default
     let c = fs::canonicalize(&p).unwrap_or(p.join("x")); //~ result-to-default
+    let reads = load(text.clone()).unwrap_or(text); //~ result-to-default
     let d = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf());
     let e = fs::read_to_string(&path).unwrap_or(path); //~ result-to-default
     let g = fs::canonicalize(&p).map(|c| c.join("x")).unwrap_or(p); //~ result-to-default

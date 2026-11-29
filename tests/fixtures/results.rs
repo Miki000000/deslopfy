@@ -155,6 +155,8 @@ use std::fs;
 
 fn normalize(raw: String) -> Result<String, Failure> { Ok(raw) }
 
+fn expand_vars(raw: String) -> Result<String, Failure> { Ok(raw) }
+
 fn identity(text: String, p: PathBuf, path: PathBuf, other: PathBuf) {
     let a = fs::canonicalize(&p).unwrap_or(p); //~ swallowed-error: any later check on it (containment, dedup) would see the unresolved value
     let b = fs::canonicalize(&path).unwrap_or(path.clone()); //~ swallowed-error
@@ -162,6 +164,7 @@ fn identity(text: String, p: PathBuf, path: PathBuf, other: PathBuf) {
     let d = fs::canonicalize(&path).unwrap_or(other);
     let f = dunce::canonicalize(&p).unwrap_or(p.clone()); //~ swallowed-error
     let g = normalize(text).unwrap_or(text); //~ swallowed-error
+    let h = expand_vars(text).unwrap_or(text); //~ swallowed-error
     let e = fs::canonicalize(&path).unwrap_or(path.join("x"));
 }
 
