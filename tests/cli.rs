@@ -240,7 +240,7 @@ mod tests {
             "core_in_config",
             &[
                 ("src/lib.rs", ""),
-                ("deslopfy.toml", "[rules]\ndrop-call-result = \"off\"\n"),
+                ("deslopfy.toml", "[rules]\ntest-cannot-fail = \"off\"\n"),
             ],
         );
         let output = project.run(&[]);
@@ -332,8 +332,8 @@ mod tests {
         };
         assert_eq!(output.status.code(), Some(0), "rules exits 0");
         assert_eq!(
-            row("drop-call-result"),
-            ["drop-call-result", "core", "on"],
+            row("test-cannot-fail"),
+            ["test-cannot-fail", "core", "on"],
             "core is on"
         );
         assert_eq!(

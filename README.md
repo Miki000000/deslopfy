@@ -47,13 +47,13 @@ There is no `warn` level: a finding fails the run. Adopt in existing code with t
 
 | Rule | Tier | What it catches; how to fix |
 |---|---|---|
-| `blocking-in-async` | core | a blocking call inside async code; use the async equivalent or `spawn_blocking` |
-| `blocking-transitive` | core | async code calling a crate function that blocks further down; break the chain at its first link |
+| `blocking-in-async` | default | a blocking call inside async code; use the async equivalent or `spawn_blocking` |
+| `blocking-transitive` | default | async code calling a crate function that blocks further down; break the chain at its first link |
 | `unanalyzable-macro` | core | a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler` |
 | `unresolved-glob` | core | a glob import of a std module the linter cannot resolve; import the names you use |
-| `drop-call-result` | core | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
+| `drop-call-result` | default | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
 | `result-to-default` | core | `.ok()`/`.unwrap_or_default()` on a fallible call in production code; handle the error |
-| `swallowed-error` | core | an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it |
+| `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it |
 | `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
 | `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |
 | `tautological-assert` | core | an assert comparing a value with itself; compare with an independent value |

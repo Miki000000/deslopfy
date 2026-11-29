@@ -150,7 +150,7 @@ pub const RULES: [RuleInfo; 37] = [
     .on_comment(),
     rule(
         "blocking-in-async",
-        Tier::Core,
+        Tier::Default,
         "a blocking call inside async code; use the async equivalent or `spawn_blocking`",
         "a blocking call stalls the executor thread and every task on it",
         "use the async equivalent or `spawn_blocking`",
@@ -164,7 +164,7 @@ pub const RULES: [RuleInfo; 37] = [
     ),
     rule(
         "blocking-transitive",
-        Tier::Core,
+        Tier::Default,
         "async code calling a crate function that blocks further down; break the chain at its first link",
         "a blocking call buried in a helper stalls the executor just the same",
         "break the chain at its first link with an async call or `spawn_blocking`",
@@ -220,14 +220,14 @@ pub const RULES: [RuleInfo; 37] = [
     ),
     rule(
         "drop-call-result",
-        Tier::Core,
+        Tier::Default,
         "a `Result` dropped on purpose (`drop(call)`, `let _ = call`); propagate, log or handle it",
         "a dropped `Result` hides a failure nobody sees",
         "propagate, log or handle it",
     ),
     rule(
         "swallowed-error",
-        Tier::Core,
+        Tier::Default,
         "an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it",
         "a discarded error leaves no trace when the code misbehaves",
         "log it, propagate it or justify it",

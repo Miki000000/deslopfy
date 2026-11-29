@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_core_rule_in_rules_is_an_error_naming_the_escape() {
-        let error = parse("[rules]\ndrop-call-result = \"off\"\n")
+        let error = parse("[rules]\ntest-cannot-fail = \"off\"\n")
             .expect_err("core is not switchable")
             .to_string();
         assert!(error.contains("core rule"), "says why: {error}");
