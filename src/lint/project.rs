@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasGenericArgs as _, HasName as _};
+use ra_ap_syntax::ast::{
+    self, AstNode as _, HasGenericArgs as _, HasName as _, HasVisibility as _,
+};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::blocking::{self, Site};
@@ -143,6 +145,14 @@ pub struct CrateFacts {
     /// Each string literal written in a test function, with the tests that write it, so a
     /// temp-dir name used by one test only can be told from one shared by several.
     pub(crate) test_literals: BTreeMap<String, BTreeSet<String>>,
+    /// Every name written in production code of the crate, and every name written in test code,
+    /// so an item can be told dead (named nowhere) from used only by tests.
+    pub(crate) prod_refs: BTreeSet<String>,
+    pub(crate) test_refs: BTreeSet<String>,
+    /// Modules declared `pub mod name`, and whether the crate has a `src/lib.rs`, to tell an item
+    /// reachable from outside from one only the crate itself can see.
+    pub(crate) pub_modules: BTreeSet<String>,
+    pub(crate) has_lib: bool,
     /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
     /// assertion, a panic), so a test that calls one is not empty.
     pub(crate) helper_fns: Vec<HelperFn>,
@@ -296,6 +306,11 @@ pub struct FileOrigin {
 }
 
 impl FileOrigin {
+    /// The module path of the file, starting at `crate`.
+    pub fn module(&self) -> &[String] {
+        &self.module
+    }
+
     pub fn new(location: &Location) -> Self {
         Self {
             module: location.module.clone(),
@@ -451,10 +466,33 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .types
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
+    record_visibility(facts, file, root);
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);
         record_failing_helper(facts, &function);
+    }
+}
+
+/// Which names production and test code mention, and which modules are `pub`.
+fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
+    let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
+    facts.has_lib |= file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs");
+    for module in root.descendants().filter_map(ast::Module::cast) {
+        let public = module
+            .visibility()
+            .is_some_and(|vis| vis.syntax().text() == "pub");
+        if let (true, Some(name)) = (public, module.name()) {
+            facts.pub_modules.extend([name.text().to_owned()]);
+        }
+    }
+    for name in root.descendants().filter_map(ast::NameRef::cast) {
+        let mentioned = name.text().to_owned();
+        if in_tests_dir || super::attrs::in_test(name.syntax()) {
+            facts.test_refs.extend([mentioned]);
+        } else {
+            facts.prod_refs.extend([mentioned]);
+        }
     }
 }
 

@@ -32,7 +32,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
 | `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
 | `src/lint/{paths,macros,attrs,flow,types}.rs` | name resolution, macro-body reparse, attributes and test detection, intra-function dataflow, receiver types |
-| `src/lint/{comments,hygiene,blocking,results,policy,security,select_timer,naming,magic,test_rules}.rs` | the rules, grouped by area |
+| `src/lint/{comments,hygiene,dead,blocking,results,policy,security,select_timer,naming,magic,test_rules}.rs` | the rules, grouped by area |
 | `src/testing.rs` | public fixture harness (`check_fixtures`) |
 | `src/error.rs` | `Error` |
 | `tests/fixtures/*.rs` | rule fixtures; `tests/fixtures.rs` runs them; `tests/cli.rs` runs the binary |

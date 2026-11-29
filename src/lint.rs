@@ -15,6 +15,7 @@ pub mod attrs;
 mod blocking;
 mod collections;
 mod comments;
+mod dead;
 pub mod flow;
 mod hygiene;
 mod macros;
@@ -197,6 +198,7 @@ impl Check for Builtin {
         security::check(out, root, &options.extra_field_words, file.path());
         select_timer::check(out, root, uses);
         hygiene::check(out, root, file.file_facts());
+        dead::check(out, root, file.file_facts());
         test_rules::check(out, root, uses, file.file_facts());
         collections::check(out, root);
     }

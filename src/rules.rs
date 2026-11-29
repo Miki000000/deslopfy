@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 38] = [
+pub const RULES: [RuleInfo; 39] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -381,5 +381,12 @@ pub const RULES: [RuleInfo; 38] = [
         "a string that is left-over placeholder text or only a reserved example-host URL; use the real value or read it from config",
         "a placeholder that reaches production means the value was never filled in, and the program quietly uses a stand-in",
         "read the real value from config or an environment variable, or delete the code path that needs it",
+    ),
+    rule(
+        "silenced-dead-code",
+        Tier::OptIn,
+        "dead or unused code kept by `allow(dead_code)`, an `unused_*` allow, a one-build `cfg_attr` or a `_` name; wire it up or delete it",
+        "silencing the warning keeps code nobody calls, and it rots unseen until a change breaks it",
+        "wire the item up or delete it; if only tests use it, put `#[cfg(test)]` on it",
     ),
 ];
