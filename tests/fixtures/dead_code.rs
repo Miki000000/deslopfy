@@ -29,8 +29,18 @@ fn used_elsewhere() {}
 struct Runner;
 
 impl Runner {
-    #[allow(dead_code)] //~ silenced-dead-code: dead item
+    #[allow(dead_code)] //~ silenced-dead-code: if it is dead rustc will say so
     fn push(&mut self) {}
+
+    #[allow(dead_code)] //~ silenced-dead-code: if it is dead rustc will say so
+    fn helper_method(&self) {}
+
+    #[allow(dead_code)] //~ silenced-dead-code: dead item
+    fn never_called(&self) {}
+
+    fn caller(&self) {
+        self.helper_method();
+    }
 }
 
 fn uses_std_push(mut list: Vec<u8>) {

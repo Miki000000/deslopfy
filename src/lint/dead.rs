@@ -160,9 +160,14 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
         .ancestors()
         .skip(1)
         .any(|ancestor| matches!(ancestor.kind(), SyntaxKind::IMPL | SyntaxKind::TRAIT));
-    // `x.name()` says nothing of the receiver type, so a method named `push` may be std's, not ours.
     let named_in_production =
-        !is_method && facts.is_some_and(|known_facts| known_facts.prod_refs.contains(known));
+        facts.is_some_and(|known_facts| known_facts.prod_refs.contains(known));
+    if named_in_production && is_method {
+        // `x.name()` says nothing of the receiver type, so a method named `push` may be std's.
+        return format!(
+            "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+        );
+    }
     if named_in_production {
         return format!(
             "the allow of `{lint}` suppresses nothing, because `{known}` is used in production code; remove it"
