@@ -1,0 +1,240 @@
+//! `deslopfy.toml`: which rules run, which files are skipped, and the few options a rule exposes.
+//!
+//! Every mistake is an error with the fix in the message, because a misspelt key that is ignored
+//! reads as "the rule is configured" while doing nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::error::Error;
+use crate::rules::{RuleInfo, Tier};
+
+/// The file name looked up at the workspace root.
+pub const FILE_NAME: &str = "deslopfy.toml";
+
+/// The only per-rule knobs. Lists of what a rule treats as fallible or as deferral language are
+/// deliberately not here: a list a project can edit is a list a project can empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// `magic-number`: callee names (a function, method or path segment such as `Constraint`)
+    /// whose literal arguments read as a table where they are written and need no name.
+    pub exempt_callees: Vec<String>,
+    /// `secret-in-debug`: extra `snake_case` field-name segments that mark a secret, for
+    /// project-specific names such as a vendor's cookie.
+    pub extra_field_words: Vec<String>,
+    /// `forbidden-error-types`: the error type findings tell the user to use instead.
+    pub suggested_error: Option<String>,
+}
+
+/// A parsed and validated `deslopfy.toml`.
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    enabled: BTreeSet<&'static str>,
+    /// Globs, relative to the workspace root, of files no rule looks at.
+    pub exclude: Vec<String>,
+    /// Rule options; read by the rules through [`crate::SourceFile::options`].
+    pub options: Options,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Raw {
+    rules: BTreeMap<String, Switch>,
+    paths: RawPaths,
+    options: RawOptions,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawPaths {
+    exclude: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawOptions {
+    magic_number: RawMagicNumber,
+    secret_in_debug: RawSecretInDebug,
+    forbidden_error_types: RawForbiddenErrorTypes,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawMagicNumber {
+    exempt_callees: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawSecretInDebug {
+    extra_field_words: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawForbiddenErrorTypes {
+    suggested_error: Option<String>,
+}
+
+impl Config {
+    /// Every rule at its tier's default, no excludes, no options: what a project without a
+    /// `deslopfy.toml` gets.
+    #[must_use]
+    pub fn defaults(rules: &[RuleInfo]) -> Self {
+        Self {
+            enabled: rules
+                .iter()
+                .filter(|rule| rule.tier.on_by_default())
+                .map(|rule| rule.name)
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Reads `deslopfy.toml` from `root`; a missing file means the defaults.
+    ///
+    /// # Errors
+    ///
+    /// The file exists but cannot be read, or its contents fail [`Config::parse`].
+    pub fn load(root: &Path, rules: &[RuleInfo]) -> Result<Self, Error> {
+        match std::fs::read_to_string(root.join(FILE_NAME)) {
+            Ok(text) => Self::parse(&text, rules),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::defaults(rules)),
+            Err(source) => Err(Error::Io {
+                what: FILE_NAME.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// Parses config text against the known rules.
+    ///
+    /// # Errors
+    ///
+    /// An unknown table, key, rule or option, a core rule under `[rules]`, or a switch other than
+    /// `"on"`/`"off"`; the message says what to change.
+    pub fn parse(text: &str, rules: &[RuleInfo]) -> Result<Self, Error> {
+        let raw: Raw = toml::from_str(text).map_err(Error::Config)?;
+        let mut config = Self::defaults(rules);
+        for (name, switch) in &raw.rules {
+            let rule = rules.iter().find(|rule| rule.name == name).ok_or_else(|| {
+                let valid: Vec<&str> = rules.iter().map(|rule| rule.name).collect();
+                Error::Setup(format!(
+                    "{FILE_NAME}: unknown rule `{name}` in [rules]; use one of: {}",
+                    valid.join(", ")
+                ))
+            })?;
+            if rule.tier == Tier::Core {
+                return Err(Error::Setup(format!(
+                    "{FILE_NAME}: `{name}` is a core rule and cannot be configured; remove it from [rules], or suppress one line with `// lint-allow({name}): <reason>`"
+                )));
+            }
+            match switch {
+                Switch::On => config.enabled.extend([rule.name]),
+                Switch::Off => config.enabled.retain(|enabled| *enabled != rule.name),
+            }
+        }
+        config.exclude = raw.paths.exclude;
+        config.options = Options {
+            exempt_callees: raw.options.magic_number.exempt_callees,
+            extra_field_words: raw.options.secret_in_debug.extra_field_words,
+            suggested_error: raw.options.forbidden_error_types.suggested_error,
+        };
+        Ok(config)
+    }
+
+    /// Whether findings of `rule` are reported.
+    #[must_use]
+    pub fn is_enabled(&self, rule: &str) -> bool {
+        self.enabled.contains(rule)
+    }
+
+    /// Turns a rule on whatever its tier says; `measure` uses it to size a rule that is still off.
+    pub fn enable(&mut self, rule: &'static str) {
+        self.enabled.extend([rule]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+    use crate::error::Error;
+    use crate::rules::RULES;
+
+    fn parse(text: &str) -> Result<Config, Error> {
+        Config::parse(text, &RULES)
+    }
+
+    #[test]
+    fn empty_config_is_the_tier_defaults() {
+        let config = parse("").expect("empty config parses");
+        assert!(config.is_enabled("blocking-in-async"), "core is on");
+        assert!(config.is_enabled("short-ident"), "default is on");
+        assert!(!config.is_enabled("magic-number"), "opt-in is off");
+    }
+
+    #[test]
+    fn switches_turn_defaults_off_and_opt_ins_on() {
+        let config = parse("[rules]\nmagic-number = \"on\"\nshort-ident = \"off\"\n")
+            .expect("valid switches parse");
+        assert!(config.is_enabled("magic-number"), "opt-in turned on");
+        assert!(!config.is_enabled("short-ident"), "default turned off");
+    }
+
+    #[test]
+    fn a_core_rule_in_rules_is_an_error_naming_the_escape() {
+        let error = parse("[rules]\nsql-format = \"off\"\n")
+            .expect_err("core is not switchable")
+            .to_string();
+        assert!(error.contains("core rule"), "says why: {error}");
+        assert!(error.contains("lint-allow"), "says what to do: {error}");
+    }
+
+    #[test]
+    fn unknown_rule_option_and_key_are_errors() {
+        let unknown_rule = parse("[rules]\nno-such = \"on\"\n")
+            .expect_err("unknown rule")
+            .to_string();
+        assert!(
+            unknown_rule.contains("magic-number"),
+            "lists valid rules: {unknown_rule}"
+        );
+        let unknown_option = parse("[options.magic-number]\nexempt = []\n")
+            .expect_err("unknown option")
+            .to_string();
+        assert!(
+            unknown_option.contains("exempt-callees"),
+            "lists valid keys: {unknown_option}"
+        );
+        assert!(parse("[wat]\n").is_err(), "unknown table");
+        assert!(
+            parse("[rules]\nshort-ident = \"maybe\"\n").is_err(),
+            "unknown switch"
+        );
+    }
+
+    #[test]
+    fn options_and_excludes_are_read() {
+        let config = parse(
+            "[paths]\nexclude = [\"a/**\"]\n[options.magic-number]\nexempt-callees = [\"mode\"]\n[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n[options.forbidden-error-types]\nsuggested-error = \"eyre::Report\"\n",
+        )
+        .expect("options parse");
+        assert_eq!(config.exclude, ["a/**"], "exclude globs");
+        assert_eq!(config.options.exempt_callees, ["mode"], "callees");
+        assert_eq!(config.options.extra_field_words, ["sapisid"], "words");
+        assert_eq!(
+            config.options.suggested_error.as_deref(),
+            Some("eyre::Report"),
+            "error"
+        );
+    }
+}

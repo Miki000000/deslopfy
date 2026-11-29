@@ -1,0 +1,8 @@
+# The tool lints itself with every rule on, opt-in ones included.
+[rules]
+magic-number = "on"
+comment-without-why = "on"
+
+[paths]
+# fixtures are snippets that violate rules on purpose
+exclude = ["tests/fixtures/**", "examples/fixtures/**"]
