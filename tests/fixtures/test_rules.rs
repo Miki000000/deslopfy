@@ -87,6 +87,17 @@ fn production() {
 fn real_only() {}
 
 #[test]
+fn names_that_only_look_unique() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let a = std::env::temp_dir().join(format!("counted-{n}")); //~ fixed-temp-path
+    let b = std::env::temp_dir().join("tempfile_test.txt"); //~ fixed-temp-path
+    let c = std::env::temp_dir().join("instant-cache"); //~ fixed-temp-path
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let d = std::env::temp_dir().join(format!("stamped-{secs}")); //~ fixed-temp-path
+    let e = std::env::temp_dir().join(format!("run-{}", Uuid::nil())); //~ fixed-temp-path
+}
+
+#[test]
 fn writes_to_tmp() {
     std::fs::write("/tmp/ytm-out", b"x").expect("writes"); //~ fixed-temp-path
     let file = std::fs::File::create("/tmp/ytm-file").expect("creates"); //~ fixed-temp-path
@@ -102,7 +113,7 @@ fn unique_temp_names() {
     let unique = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let b = std::env::temp_dir().join(format!("lrclib-{}-{unique}.sqlite3", std::process::id()));
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let c = std::env::temp_dir().join(format!("lrclib-{n}"));
+    let c = std::env::temp_dir().join(format!("lrclib-{}-{n}", std::process::id()));
     std::fs::write(format!("/tmp/job-{}", Uuid::new_v4()), b"x").expect("writes");
 }
 

@@ -599,33 +599,47 @@ fn shares_temp_dir(method: &ast::MethodCallExpr, uses: &Uses) -> bool {
         && !named.contains("module_path")
 }
 
-/// Whether the path is built from something that differs on every call, so no two runs or
-/// tests can meet on it. `process::id()` is not one: every test of a binary shares it.
+/// Whether the path is built from something that differs on every call and every run, so no
+/// two runs or tests can meet on it. Only identifiers count, never text inside a string, and
+/// `process::id()` alone does not: every test of a binary shares it. A counter restarts at zero
+/// each run, so it varies the name only beside the pid.
 fn varies_per_call(arg: &ast::Expr) -> bool {
     const MARKERS: [&str; 9] = [
-        "Uuid",
         "new_v4",
+        "new_v7",
+        "now_v7",
         "as_nanos",
-        "SystemTime",
-        "Instant",
-        "fetch_add",
+        "subsec_nanos",
         "tempfile",
+        "tempdir",
         "TempDir",
         "NamedTempFile",
     ];
-    let mut texts = vec![arg.syntax().text().to_string()];
-    let written = texts.first().cloned().unwrap_or_default();
-    for word in written
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-        .filter(|word| !word.is_empty())
-    {
-        if let Some(init) = flow::init_before(word, arg.syntax()) {
-            texts.push(init.syntax().text().to_string());
+    let idents = |node: &SyntaxNode| -> Vec<String> {
+        node.descendants_with_tokens()
+            .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+            .filter(|tok| tok.kind() == SyntaxKind::IDENT)
+            .map(|tok| tok.text().to_owned())
+            .collect()
+    };
+    let mut names = idents(arg.syntax());
+    let words: Vec<String> = string_tokens(arg.syntax())
+        .iter()
+        .flat_map(|text| {
+            text.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .chain(names.clone())
+        .collect();
+    for word in words {
+        if let Some(init) = flow::init_before(&word, arg.syntax()) {
+            names.extend(idents(init.syntax()));
         }
     }
-    texts
-        .iter()
-        .any(|text| MARKERS.iter().any(|marker| text.contains(marker)))
+    let has = |wanted: &str| names.iter().any(|name| name == wanted);
+    MARKERS.iter().any(|marker| has(marker)) || has("fetch_add") && has("process") && has("id")
 }
 
 /// The message that is true of this name: shared by several tests, or only persisting.
