@@ -1,0 +1,389 @@
+//! Runs the built `cargo-deslopfy` binary in a throwaway cargo project per test, since exit codes
+//! and output are the contract `cargo deslopfy` offers CI.
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+
+    /// A cargo package in a temp directory only this test uses, removed on drop.
+    struct Project {
+        dir: PathBuf,
+    }
+
+    impl Project {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "{}-{name}-{}",
+                module_path!().replace("::", "-"),
+                std::process::id()
+            ));
+            let project = Self { dir };
+            project.write(
+                "Cargo.toml",
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
+            );
+            for (path, text) in files {
+                project.write(path, text);
+            }
+            project
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let file = self.dir.join(path);
+            std::fs::create_dir_all(file.parent().expect("test paths have a parent"))
+                .expect("project directory is writable");
+            std::fs::write(file, text).expect("project file is writable");
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
+                .args(args)
+                .current_dir(&self.dir)
+                .output()
+                .expect("cargo-deslopfy runs")
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+                eprintln!("cannot remove {}: {error}", self.dir.display());
+            }
+        }
+    }
+
+    fn stdout(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn stderr(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    const SHORT_NAME: &str = "pub fn first() -> u8 {\n    let a = 1;\n    a\n}\n";
+
+    #[test]
+    fn a_clean_project_exits_0() {
+        let project = Project::new("clean_project", &[("src/lib.rs", "pub fn first() {}\n")]);
+        let output = project.run(&[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "clean exits 0: {}",
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("0 violation(s) in 1 file(s)"),
+            "summary"
+        );
+    }
+
+    #[test]
+    fn a_finding_exits_1_and_is_printed_with_line_and_column() {
+        let project = Project::new("finding", &[("src/lib.rs", SHORT_NAME)]);
+        let output = project.run(&["lint"]);
+        assert_eq!(output.status.code(), Some(1), "finding exits 1");
+        assert!(
+            stdout(&output).contains("src/lib.rs:2:9: [short-ident]"),
+            "file:line:column: [rule]: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn cargo_passes_its_subcommand_name_as_the_first_argument() {
+        let project = Project::new("cargo_arg", &[("src/lib.rs", SHORT_NAME)]);
+        assert_eq!(
+            project.run(&["deslopfy"]).status.code(),
+            Some(1),
+            "bare subcommand lints"
+        );
+        let rules = project.run(&["deslopfy", "rules"]);
+        assert_eq!(rules.status.code(), Some(0), "subcommand then rules");
+        assert!(stdout(&rules).contains("blocking-in-async"), "lists rules");
+    }
+
+    #[test]
+    fn tests_benches_and_examples_are_linted_with_workspace_relative_paths() {
+        let project = Project::new(
+            "all_targets",
+            &[
+                ("src/lib.rs", "pub fn first() {}\n"),
+                ("tests/it.rs", SHORT_NAME),
+                ("examples/demo.rs", SHORT_NAME),
+            ],
+        );
+        let output = stdout(&project.run(&[]));
+        assert!(
+            output.contains("tests/it.rs:2:9"),
+            "tests are linted: {output}"
+        );
+        assert!(
+            output.contains("examples/demo.rs:2:9"),
+            "examples are linted: {output}"
+        );
+    }
+
+    #[test]
+    fn target_directories_are_skipped() {
+        let project = Project::new(
+            "skips_target",
+            &[
+                ("src/lib.rs", "pub fn first() {}\n"),
+                ("src/target/gen.rs", SHORT_NAME),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "target/ is skipped: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn measure_rejects_an_unknown_rule_and_lists_the_valid_ones() {
+        let project = Project::new("measure_unknown", &[("src/lib.rs", "")]);
+        let output = project.run(&["measure", "no-such-rule"]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "unknown rule exits 2: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("magic-number"),
+            "lists valid rules: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn measure_without_a_rule_exits_2() {
+        let project = Project::new("measure_bare", &[("src/lib.rs", "")]);
+        assert_eq!(
+            project.run(&["measure"]).status.code(),
+            Some(2),
+            "rule is required"
+        );
+    }
+
+    #[test]
+    fn measure_counts_findings_and_sizes_a_rule_that_is_off() {
+        let project = Project::new(
+            "measure_opt_in",
+            &[("src/lib.rs", "pub fn first() -> u32 {\n    42\n}\n")],
+        );
+        assert_eq!(
+            project.run(&[]).status.code(),
+            Some(0),
+            "magic-number is off by default"
+        );
+        let output = project.run(&["measure", "magic-number"]);
+        assert_eq!(output.status.code(), Some(0), "measure always exits 0");
+        assert!(
+            stdout(&output).contains("magic-number: 1 finding(s)"),
+            "{}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn an_unknown_command_exits_2_with_usage() {
+        let project = Project::new("unknown_command", &[("src/lib.rs", "")]);
+        let output = project.run(&["frobnicate"]);
+        assert_eq!(output.status.code(), Some(2), "usage error");
+        assert!(stderr(&output).contains("usage:"), "{}", stderr(&output));
+    }
+
+    #[test]
+    fn outside_a_cargo_workspace_it_exits_2() {
+        let dir = std::env::temp_dir().join(format!(
+            "{}-no_cargo-{}",
+            module_path!().replace("::", "-"),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp directory is writable");
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
+            .current_dir(&dir)
+            .output()
+            .expect("cargo-deslopfy runs");
+        let removed = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "no workspace is a usage error"
+        );
+        assert!(removed.is_ok(), "temp directory is removed");
+    }
+
+    #[test]
+    fn a_core_rule_in_the_config_exits_2_and_names_lint_allow() {
+        let project = Project::new(
+            "core_in_config",
+            &[
+                ("src/lib.rs", ""),
+                ("deslopfy.toml", "[rules]\nsql-format = \"off\"\n"),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "core rules are not configurable"
+        );
+        assert!(
+            stderr(&output).contains("lint-allow"),
+            "says what to do: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn unknown_rules_options_and_keys_in_the_config_exit_2() {
+        for (name, config) in [
+            ("unknown_rule", "[rules]\nno-such = \"on\"\n"),
+            ("unknown_option", "[options.magic-number]\nno-such = []\n"),
+            ("unknown_table", "[nope]\n"),
+        ] {
+            let project = Project::new(name, &[("src/lib.rs", ""), ("deslopfy.toml", config)]);
+            assert_eq!(
+                project.run(&[]).status.code(),
+                Some(2),
+                "{name} is a config error"
+            );
+        }
+    }
+
+    #[test]
+    fn an_exclude_glob_that_matches_nothing_exits_2() {
+        let project = Project::new(
+            "dead_exclude",
+            &[
+                ("src/lib.rs", ""),
+                ("deslopfy.toml", "[paths]\nexclude = [\"nothing/**\"]\n"),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(output.status.code(), Some(2), "a dead glob is an error");
+        assert!(
+            stderr(&output).contains("nothing/**"),
+            "names the glob: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn an_exclude_glob_removes_the_files_it_matches() {
+        let project = Project::new(
+            "live_exclude",
+            &[
+                ("src/lib.rs", "pub fn first() {}\n"),
+                ("benches/slow.rs", SHORT_NAME),
+                ("deslopfy.toml", "[paths]\nexclude = [\"benches/**\"]\n"),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "excluded file is not linted: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn rules_lists_tier_and_state_and_follows_the_config() {
+        let project = Project::new(
+            "rules_listing",
+            &[
+                ("src/lib.rs", ""),
+                (
+                    "deslopfy.toml",
+                    "[rules]\nmagic-number = \"on\"\nshort-ident = \"off\"\n",
+                ),
+            ],
+        );
+        let output = project.run(&["rules"]);
+        let listing = stdout(&output);
+        let row = |rule: &str| {
+            listing
+                .lines()
+                .find(|line| line.starts_with(rule))
+                .map(|line| line.split_whitespace().take(3).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(output.status.code(), Some(0), "rules exits 0");
+        assert_eq!(
+            row("sql-format"),
+            ["sql-format", "core", "on"],
+            "core is on"
+        );
+        assert_eq!(
+            row("magic-number"),
+            ["magic-number", "opt-in", "on"],
+            "opt-in turned on"
+        );
+        assert_eq!(
+            row("short-ident"),
+            ["short-ident", "default", "off"],
+            "default turned off"
+        );
+    }
+
+    #[test]
+    fn an_allow_for_a_rule_that_is_off_is_not_an_error() {
+        let project = Project::new(
+            "allow_when_off",
+            &[
+                (
+                    "src/lib.rs",
+                    "pub fn first() -> u8 {\n    // lint-allow(short-ident): the name is a loop convention here\n    let a = 1;\n    a\n}\n",
+                ),
+                ("deslopfy.toml", "[rules]\nshort-ident = \"off\"\n"),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "nothing to suppress is fine: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn options_change_what_findings_suggest_and_what_counts_as_a_secret() {
+        let source = "pub struct Login {\n    sapisid: String,\n}\n\npub fn run() -> Result<(), Box<dyn std::error::Error>> {\n    Ok(())\n}\n";
+        let plain = Project::new("options_default", &[("src/lib.rs", source)]);
+        let plain_output = stdout(&plain.run(&[]));
+        assert!(
+            plain_output.contains("your error-report type"),
+            "neutral suggestion: {plain_output}"
+        );
+        let configured = Project::new(
+            "options_set",
+            &[
+                (
+                    "src/lib.rs",
+                    &source.replace("pub struct", "#[derive(Debug)]\npub struct"),
+                ),
+                (
+                    "deslopfy.toml",
+                    "[options.forbidden-error-types]\nsuggested-error = \"color_eyre::Report\"\n[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n",
+                ),
+            ],
+        );
+        let output = stdout(&configured.run(&[]));
+        assert!(
+            output.contains("use `color_eyre::Report`"),
+            "configured suggestion: {output}"
+        );
+        assert!(
+            output.contains("[secret-in-debug]"),
+            "extra word is a secret: {output}"
+        );
+    }
+}
