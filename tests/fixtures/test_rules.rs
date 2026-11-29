@@ -98,8 +98,18 @@ fn names_that_only_look_unique() {
 }
 
 #[test]
+fn first_sharer() {
+    let a = std::env::temp_dir().join("shared-cache"); //~ fixed-temp-path: shared by every test
+}
+
+#[test]
+fn second_sharer() {
+    let a = std::env::temp_dir().join("shared-cache"); //~ fixed-temp-path: shared by every test
+}
+
+#[test]
 fn writes_to_tmp() {
-    std::fs::write("/tmp/ytm-out", b"x").expect("writes"); //~ fixed-temp-path
+    std::fs::write("/tmp/ytm-out", b"x").expect("writes"); //~ fixed-temp-path: persists between runs
     let file = std::fs::File::create("/tmp/ytm-file").expect("creates"); //~ fixed-temp-path
     let dir = std::env::temp_dir().join(format!("ytmusic-tui-test-{}", std::process::id())); //~ fixed-temp-path
     let base = std::env::temp_dir();

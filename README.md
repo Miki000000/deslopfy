@@ -155,7 +155,7 @@ impl Check for NoPrintln {
 fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPrintln)]) }
 ```
 
-`SourceFile` exposes `path()`, `text()`, `tree()`, `uses()` (name resolution), `crate_facts()` and `options()`; `Findings::in_test` and the `attrs`/`flow` helpers cover test detection and dataflow. A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ file: src/x.rs` and `//~ rule` at the end of a line; every rule needs a failing and a clean case. See `examples/custom_rule.rs`.
+`SourceFile` exposes `path()`, `text()`, `tree()`, `uses()` (name resolution), `crate_facts()` and `options()`; `Findings::in_test` and the `attrs`/`flow` helpers cover test detection and dataflow. A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ file: src/x.rs` and `//~ rule` at the end of a line (`//~ rule: some words` also requires the message to contain `some words`); every rule needs a failing and a clean case. See `examples/custom_rule.rs`.
 
 **The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
 

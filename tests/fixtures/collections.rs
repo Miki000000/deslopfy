@@ -6,13 +6,13 @@ use std::cmp::Ordering;
 use std::cmp::Ordering::Equal;
 
 fn sorts(mut v: Vec<f64>, mut w: Vec<Item>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap()); //~ partial-cmp-unwrap
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap()); //~ partial-cmp-unwrap: panics on NaN
     v.sort_unstable_by(|a, b| a.partial_cmp(b).expect("no nan")); //~ partial-cmp-unwrap
-    v.select_nth_unstable_by(2, |a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal)); //~ partial-cmp-unwrap
+    v.select_nth_unstable_by(2, |a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal)); //~ partial-cmp-unwrap: may panic; use
     v.binary_search_by(|p| p.partial_cmp(&1.0).unwrap_or(Equal)); //~ partial-cmp-unwrap
     let top = v.iter().max_by(|a, b| a.partial_cmp(b).unwrap()); //~ partial-cmp-unwrap
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Less)); //~ partial-cmp-unwrap
-    let m = v.iter().max_by(|a, b| a.partial_cmp(b).map_or(Ordering::Less, |o| o)); //~ partial-cmp-unwrap
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Less)); //~ partial-cmp-unwrap: leave the order garbage
+    let m = v.iter().max_by(|a, b| a.partial_cmp(b).map_or(Ordering::Less, |o| o)); //~ partial-cmp-unwrap: result is arbitrary
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or_else(|| Ordering::Greater)); //~ partial-cmp-unwrap
     let n = v.iter().min_by(|a, b| a.partial_cmp(b).map_or_else(|| Equal, |o| o)); //~ partial-cmp-unwrap
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(FALLBACK)); //~ partial-cmp-unwrap

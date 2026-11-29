@@ -128,7 +128,7 @@ fn not_a_param(entity: Entity) {
 use std::fs::remove_file;
 
 fn discards(path: &Path) {
-    remove_file(path).unwrap_or_default(); //~ drop-call-result
+    remove_file(path).unwrap_or_default(); //~ drop-call-result: throws away the `Result`
     remove_file(path).unwrap_or(()); //~ drop-call-result
 }
 
@@ -144,7 +144,7 @@ async fn run(query: Query<'_, Sqlite, Args>, pool: Pool) {
 use std::fs;
 
 fn identity(p: PathBuf, path: PathBuf, other: PathBuf) {
-    let a = fs::canonicalize(&p).unwrap_or(p); //~ swallowed-error
+    let a = fs::canonicalize(&p).unwrap_or(p); //~ swallowed-error: any later check on it (containment, dedup) would see the unresolved value
     let b = fs::canonicalize(&path).unwrap_or(path.clone()); //~ swallowed-error
     let c = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf()); //~ swallowed-error
     let d = fs::canonicalize(&path).unwrap_or(other);
@@ -189,7 +189,7 @@ async fn ok_cases(path: &Path, tx: Sender, handle: Handle) {
         .ok(); //~ swallowed-error
     let tokio_file = tokio::fs::read(path).await.ok(); //~ swallowed-error
     let thread = std::thread::Builder::new().name("x".into()).spawn(work).ok(); //~ swallowed-error
-    let propagated = fs::read(path).ok()?; //~ swallowed-error
+    let propagated = fs::read(path).ok()?; //~ swallowed-error: turns its error into `None`
     let alt = fs::read(path).ok().or_else(|| backup()); //~ swallowed-error
     let mapped = fs::read(path).map_err(|e| e.kind()).ok(); //~ swallowed-error
     let kept = fs::read(path).map(|bytes| bytes.len()).ok(); //~ swallowed-error

@@ -348,7 +348,7 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
             cx.at(
                 start(method.syntax()),
                 SWALLOW_RULE,
-                format!("`{source}` falls back to its own input on error, so the cause is lost and later checks (containment, dedup) see the unresolved value; match the expected error or justify it in a `lint-allow`"),
+                format!("`{source}` falls back to its own input on error, so the cause is lost and any later check on it (containment, dedup) would see the unresolved value; match the expected error or justify it in a `lint-allow`"),
             );
             continue;
         }

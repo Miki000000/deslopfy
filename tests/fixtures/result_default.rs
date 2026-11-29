@@ -17,7 +17,7 @@ fn local_option(a: u8) -> Option<u8> { None }
 
 fn std_calls(path: &Path) {
     let bytes = std::fs::read(path).unwrap_or_default(); //~ result-to-default
-    let meta = fs::metadata(path).unwrap_or(fallback); //~ result-to-default
+    let meta = fs::metadata(path).unwrap_or(fallback); //~ result-to-default: with no trace
     let dir = fs::read_dir(path).unwrap_or_else(|_| empty()); //~ result-to-default
 }
 
@@ -39,7 +39,7 @@ fn identity_is_not_a_default(p: PathBuf, path: PathBuf, other: PathBuf) {
 }
 
 fn logged(path: &Path) {
-    let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() }); //~ result-to-default
+    let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() }); //~ result-to-default: error is logged
     let b = fs::read(path).map_or_else(|err| { eprintln!("{}", err); 0 }, |bytes| bytes.len()); //~ result-to-default
 }
 

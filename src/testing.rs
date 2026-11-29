@@ -9,11 +9,14 @@
 //!   the path decides which crate and module the file is in.
 //! - `//~ rule[, rule]` at the end of a line expects exactly those findings on that line; the
 //!   marker is cut before linting, so it never shows up as a comment.
+//! - `//~ rule: some words` additionally requires the finding's message to contain `some words`,
+//!   for a rule that words its message differently by case; the text after the first `:` is the
+//!   needle, so a line with a needle names a single rule.
 //!
 //! Every rule of the checks needs a case that fails and a case that stays quiet, because a rule
 //! seen only on its failing case could be one that fires on everything.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::check::{Check, SourceFile};
@@ -27,6 +30,8 @@ struct Section {
     path: String,
     text: String,
     expected: Expected,
+    /// Text a finding's message must contain, by the `(line, rule)` it was written for.
+    needles: BTreeMap<(usize, String), String>,
 }
 
 struct Fixture {
@@ -34,6 +39,26 @@ struct Fixture {
     rules: Vec<String>,
     config: String,
     sections: Vec<Section>,
+}
+
+impl Section {
+    /// Records what a `//~` marker expects on `line`: rules, or one rule with a message needle.
+    fn expect(&mut self, line: usize, marker: &str) {
+        if let Some((rule, needle)) = marker.split_once(':') {
+            let rule = rule.trim().to_owned();
+            self.needles
+                .extend([((line, rule.clone()), needle.trim().to_owned())]);
+            self.expected.extend([(line, rule)]);
+        } else {
+            self.expected.extend(
+                marker
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|rule| !rule.is_empty())
+                    .map(|rule| (line, rule.to_owned())),
+            );
+        }
+    }
 }
 
 fn parse_fixture(name: String, source: &str) -> Fixture {
@@ -61,6 +86,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
                 path: path.trim().to_owned(),
                 text: String::new(),
                 expected: Expected::new(),
+                needles: BTreeMap::new(),
             });
             continue;
         }
@@ -69,13 +95,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
         };
         let line = section.text.lines().count() + 1;
         let (code, marker) = raw.rsplit_once("//~").unwrap_or((raw, ""));
-        section.expected.extend(
-            marker
-                .split(',')
-                .map(str::trim)
-                .filter(|rule| !rule.is_empty())
-                .map(|rule| (line, rule.to_owned())),
-        );
+        section.expect(line, marker);
         section.text.push_str(code.trim_end());
         section.text.push('\n');
     }
@@ -156,11 +176,26 @@ fn compare_sections(
     let mut problems = Vec::new();
     for (section, source) in fixture.sections.iter().zip(&refs) {
         let file = SourceFile::new(source, &project, &config.options);
-        let actual: Expected = lint::lint_file(&file, checks, rules)
+        let diags: Vec<lint::Diag> = lint::lint_file(&file, checks, rules)
             .into_iter()
             .filter(|diag| fixture.rules.iter().any(|rule| rule == diag.rule))
+            .collect();
+        let actual: Expected = diags
+            .iter()
             .map(|diag| (diag.line, diag.rule.to_owned()))
             .collect();
+        for ((line, rule), needle) in &section.needles {
+            let worded = diags
+                .iter()
+                .filter(|diag| diag.line == *line && diag.rule == rule)
+                .any(|diag| diag.msg.contains(needle.as_str()));
+            if actual.contains(&(*line, rule.clone())) && !worded {
+                problems.push(format!(
+                    "{name} {}:{line}: {rule} found, but its message lacks `{needle}`",
+                    section.path
+                ));
+            }
+        }
         for (line, rule) in actual.difference(&section.expected) {
             problems.push(format!("{name} {}:{line}: unexpected {rule}", section.path));
         }
