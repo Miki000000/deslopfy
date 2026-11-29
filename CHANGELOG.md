@@ -5,9 +5,10 @@
 ### Changed (breaking)
 - `swallowed-error`, `drop-call-result`, `blocking-in-async` and `blocking-transitive` moved from core to default: `[rules] name = "off"` now turns them off.
 - `result-to-default` keeps only real defaults (`unwrap_or*`, `map_or*`, also after `.ok()`). An `.ok()` that keeps the `Option` is now reported by `swallowed-error`, and `x.ok();` as a statement by `drop-call-result`; move any `lint-allow(result-to-default)` on those lines to the new rule.
+- A fallback to the call's own input after a normalizing call (`canonicalize(&p).unwrap_or(p)`, also `read_link`, `resolve_symlink`, `decode`, `unescape`, `normalize` and crate functions whose first parameter has the type of their `Ok`) moves from `result-to-default` to `swallowed-error`; `x.unwrap_or_default();` and `x.unwrap_or(());` as statements move to `drop-call-result`. In both cases move the `lint-allow` to the new rule.
 
 ### Added
-- `silenced-dead-code` (opt-in): `allow`/`expect` of `dead_code` or an `unused_*` lint, a `cfg_attr` that silences it in one build only, or an item named with a leading `_`. The message tells a `pub` item reachable from the crate root (the allow suppresses nothing), an item only tests use (`#[cfg(test)]`) and a dead one.
+- `silenced-dead-code` (opt-in): `allow`/`expect` of `dead_code` or an `unused_*` lint, a `cfg_attr` that silences it in one build only, or an item named with a leading `_`. The message comes from how the item is used: the allow suppresses nothing (the item is used in production code, or is `pub` and reachable from a library root, or a `#[macro_use]` crate whose macros are called), the item is only used by tests (`#[cfg(test)]`), its module is compiled twice (lib and bin) and the bin never uses it, a method whose name may be std's gets a neutral message, or the item is dead.
 - `placeholder-literal` (opt-in): a string of placeholder text (`your-api-key-here`, `changeme`, `lorem ipsum`) or one that is only a reserved `example.com`/`.org`/`.net` URL; tests, `examples/`, docs and clap `help`/`about` are exempt.
 - `chat-residue` (opt-in): a comment that is the chat assistant talking (`here's the updated`, `let me`, `i've added`); whole phrases at the start of a comment line, a narrower list in docs. `[options.chat-residue] extra-phrases` adds phrases of your language (compared with Unicode lowercasing).
 - Fixture harness: `//~ rule: some words` requires the finding's message to contain the text, so a rule that words its message by case can be tested per case (a line without `:` still checks only the rule).
@@ -16,12 +17,15 @@
 ### Fixed
 - `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it (`lint-allow(placeholder-literal)` is not deferred work).
 - `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `panic!`, a `-> !` function).
-- `result-to-default` and the `.ok()` check skip `benches/` and `build.rs`.
+- `result-to-default` and the `.ok()` check skip `benches/` and `build.rs` outside `src/` (`src/build.rs` and `src/cmd/build.rs` are still linted).
+- `result-to-default` has a second message when the closure logs its error, since the value is still made up but the failure leaves a trace.
+- `drop-call-result` spares an `unwrap_or_else` statement that exits, panics or logs.
 - `drop-call-result` no longer reads `collect()` into a `Vec` as a `Result`.
-- `fixed-temp-path` skips names that differ on every call (`Uuid`, nanos, a counter, `tempfile`) and gives a truthful message for a name used by a single test.
-- `swallowed-error` skips lookups on a Bevy `Query` parameter (`query.single()`, `query.get_mut(e)`).
-- `blocking-in-async` and `blocking-transitive` skip an async `main` before its first `.await` or spawn.
-- `test-without-assertion` follows a crate helper that can itself fail.
+- `fixed-temp-path` skips names that differ on every run (`new_v4`/`new_v7`, `as_nanos`, `tempfile`/`tempdir`/`TempDir`, or a counter together with `process::id()`), counting a marker only when it is called or a path segment, never a variable or text in a string; it gives a truthful message for a name used by a single test, which also says concurrent runs collide.
+- `swallowed-error` skips lookups on a Bevy `Query` parameter (`single`, `get`, `get_mut`, `get_many`, ..), not on a `Query` of another crate such as sqlx.
+- `blocking-in-async` and `blocking-transitive` skip an async entry point (`main.rs`, `src/bin/`, or `#[tokio::main]`-style) before its first `.await`, `select!`/`join!` or spawn; loops that spawn or await, closures and `async` blocks are not startup.
+- `test-without-assertion` follows a crate helper that can itself fail, by owner (`Type::new`) and through other helpers; a call to a function that cannot fail still leaves the test empty.
+- `diverges` also counts `process::abort` as a closure that never returns.
 
 ## 0.2.0
 
