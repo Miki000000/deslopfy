@@ -40,7 +40,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 
 ## Adding or changing a rule
 
-1. Write the smallest fixture that fails **first** (`tests/fixtures/<area>.rs`): a missed finding gets a `//~ rule` line, a false positive a line without one. A fixture that does not fail means the bug did not exist.
+1. Write the smallest fixture that fails **first** (`tests/fixtures/<area>.rs`): a missed finding gets a `//~ rule` line (`//~ rule: some words` also pins a word of the message, for a rule that words it by case), a false positive a line without one. A fixture that does not fail means the bug did not exist.
 2. Add the rule to the table in `src/rules.rs` (tier is provisional and changes there only) and implement it in the area module, called from `Builtin::check` in `src/lint.rs`.
 3. Every message says what is wrong, why it matters and how to fix it, in one line; the table entry repeats the why and the fix as separate sentences (`RuleInfo::why`/`fix`), which custom rules must also fill (`require-why-and-fix`).
 4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
