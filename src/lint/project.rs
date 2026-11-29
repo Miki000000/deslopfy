@@ -113,6 +113,16 @@ enum Blocking {
     Via(FnKey),
 }
 
+/// A non-test function seen as a possible way for a test to fail: whether its own body can, and
+/// the functions it calls as `(qualifying type, name)`.
+#[derive(Debug)]
+pub struct HelperFn {
+    owner: Option<String>,
+    name: String,
+    fails: bool,
+    calls: Vec<(Option<String>, String)>,
+}
+
 /// What is known about the whole crate a file belongs to, gathered before any file is linted so
 /// that a rule looking at one file can still ask about another.
 #[derive(Debug, Default)]
@@ -135,7 +145,9 @@ pub struct CrateFacts {
     pub(crate) test_literals: BTreeMap<String, BTreeSet<String>>,
     /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
     /// assertion, a panic), so a test that calls one is not empty.
-    pub(crate) failing_helpers: BTreeSet<String>,
+    pub(crate) helper_fns: Vec<HelperFn>,
+    /// `(owner, name)` of the helpers that can fail a test, directly or through another helper.
+    pub(crate) failing_helpers: BTreeSet<(Option<String>, String)>,
     /// Names of functions and methods declared `-> !`, which never hand control back.
     pub(crate) diverging_fns: BTreeSet<String>,
     pub(crate) modules: BTreeSet<String>,
@@ -193,6 +205,51 @@ impl CrateFacts {
                 }
                 Blocking::Via(next) => current = next,
             }
+        }
+    }
+
+    /// Whether calling `name`, qualified by a type or not, can fail a test. An unqualified or
+    /// method call is trusted only when one function of the crate has that name.
+    #[must_use]
+    pub fn calls_failing_helper(&self, qualifier: Option<&str>, name: &str) -> bool {
+        let unique_name = || {
+            self.fn_names.get(name) == Some(&1)
+                && self.failing_helpers.iter().any(|(_, known)| known == name)
+        };
+        qualifier
+            .filter(|owner| self.types.contains(*owner))
+            .map_or_else(unique_name, |owner| {
+                self.failing_helpers
+                    .contains(&(Some(owner.to_owned()), name.to_owned()))
+            })
+    }
+
+    /// Fixed point over the helper calls: a helper fails a test if its body can or if it calls
+    /// one that can.
+    fn close_over_helpers(&mut self) {
+        let mut failing: BTreeSet<(Option<String>, String)> = self
+            .helper_fns
+            .iter()
+            .filter(|helper| helper.fails)
+            .map(|helper| (helper.owner.clone(), helper.name.clone()))
+            .collect();
+        loop {
+            self.failing_helpers.clone_from(&failing);
+            let newly: Vec<(Option<String>, String)> = self
+                .helper_fns
+                .iter()
+                .filter(|helper| !failing.contains(&(helper.owner.clone(), helper.name.clone())))
+                .filter(|helper| {
+                    helper.calls.iter().any(|(qualifier, name)| {
+                        self.calls_failing_helper(qualifier.as_deref(), name)
+                    })
+                })
+                .map(|helper| (helper.owner.clone(), helper.name.clone()))
+                .collect();
+            if newly.is_empty() {
+                return;
+            }
+            failing.extend(newly);
         }
     }
 
@@ -336,6 +393,7 @@ impl Project {
         }
         for facts in project.crates.values_mut() {
             facts.close_over_calls();
+            facts.close_over_helpers();
         }
         project
     }
@@ -401,9 +459,41 @@ fn record_failing_helper(facts: &mut CrateFacts, function: &ast::Fn) {
     let (Some(name), Some(body)) = (function.name(), function.body()) else {
         return;
     };
-    if !super::test_rules::is_test_fn(function) && super::test_rules::has_failure_point(&body) {
-        facts.failing_helpers.extend([name.text().to_owned()]);
+    if super::test_rules::is_test_fn(function) {
+        return;
     }
+    facts.helper_fns.push(HelperFn {
+        owner: enclosing_type(function.syntax()),
+        name: name.text().to_owned(),
+        fails: super::test_rules::has_failure_point(&body),
+        calls: body
+            .syntax()
+            .descendants()
+            .filter_map(|node| callee_of(&node))
+            .collect(),
+    });
+}
+
+/// The type qualifying a called path (`Pipeline` in `Pipeline::new(..)`, with `Self` resolved)
+/// and the called name; a method call has no known type.
+pub fn callee_of(node: &SyntaxNode) -> Option<(Option<String>, String)> {
+    if let Some(call) = ast::CallExpr::cast(node.clone()) {
+        let ast::Expr::PathExpr(callee) = call.expr()? else {
+            return None;
+        };
+        let mut segments = segments(&callee.path()?)?;
+        let name = segments.pop()?;
+        let qualifier = segments.pop().map(|owner| {
+            if owner == "Self" {
+                enclosing_type(node).unwrap_or(owner)
+            } else {
+                owner
+            }
+        });
+        return Some((qualifier, name));
+    }
+    let call = ast::MethodCallExpr::cast(node.clone())?;
+    Some((None, call.name_ref()?.text().to_owned()))
 }
 
 fn record_test_literals(facts: &mut CrateFacts, file: &SourceRef<'_>, function: &ast::Fn) {

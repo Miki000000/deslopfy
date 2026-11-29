@@ -9,10 +9,18 @@ fn check_all(items: &[u8]) {
 }
 
 struct Pipeline;
+struct Loader;
 
 impl Pipeline {
     fn new(ctx: u8) -> Self { Pipeline }
 }
+
+impl Loader {
+    fn new(path: &str) -> Self { read(path).unwrap(); Loader }
+}
+
+fn outer_helper() { inner_helper(); }
+fn inner_helper() { run().unwrap(); }
 
 fn plain_build(ctx: u8) -> u8 { ctx }
 
@@ -29,6 +37,16 @@ fn follows_an_asserting_helper() {
 #[test]
 fn smoke_test_of_a_constructor() { //~ test-without-assertion
     let _pipeline = Pipeline::new(1); // Should not panic
+}
+
+#[test]
+fn follows_the_qualified_constructor() {
+    let _loader = Loader::new("x");
+}
+
+#[test]
+fn follows_a_helper_of_a_helper() {
+    outer_helper();
 }
 
 #[test]

@@ -205,20 +205,8 @@ fn calls_failing_helper(body: &ast::BlockExpr, facts: Option<&CrateFacts>) -> bo
     let Some(facts) = facts else { return false };
     body.syntax()
         .descendants()
-        .filter_map(|node| callee_name(&node))
-        .any(|name| facts.failing_helpers.contains(&name))
-}
-
-/// The last segment of a called path, or the name of a called method.
-fn callee_name(node: &SyntaxNode) -> Option<String> {
-    if let Some(call) = ast::CallExpr::cast(node.clone()) {
-        let ast::Expr::PathExpr(callee) = call.expr()? else {
-            return None;
-        };
-        return Some(callee.path()?.segment()?.name_ref()?.text().to_owned());
-    }
-    let call = ast::MethodCallExpr::cast(node.clone())?;
-    Some(call.name_ref()?.text().to_owned())
+        .filter_map(|node| super::project::callee_of(&node))
+        .any(|(qualifier, name)| facts.calls_failing_helper(qualifier.as_deref(), &name))
 }
 
 /// Lint names in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`).
