@@ -108,6 +108,20 @@ fn collected(it: Vec<u8>, x: Thing) {
     drop(turbo); //~ drop-call-result
 }
 
+//@ file: src/bevy.rs
+fn system(query: Query<&mut Transform>, mut other: Query<(Entity, &Health)>, store: Store) {
+    let Ok(transform) = query.single() else { return };
+    let Ok(mut health) = other.get_mut(entity) else {
+        return;
+    };
+    let Ok(value) = store.single() else { return }; //~ swallowed-error
+}
+
+fn not_a_param(entity: Entity) {
+    let query = make_query();
+    let Ok(transform) = query.single() else { return }; //~ swallowed-error
+}
+
 //@ file: src/clean.rs
 async fn quiet(tx: Sender) -> color_eyre::Result<()> {
     tx.send(1)?;

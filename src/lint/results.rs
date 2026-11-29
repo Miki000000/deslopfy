@@ -570,12 +570,50 @@ fn ignores_error(pat: Option<&ast::Pat>, variant: &str) -> bool {
     }
 }
 
+/// `query.single()`/`query.get_mut(entity)` on a parameter typed `Query<..>` (Bevy): the
+/// `Err` only says the entity is absent this frame, and the ECS docs write the early return.
+fn is_query_lookup(expr: &ast::Expr) -> bool {
+    let ast::Expr::MethodCallExpr(call) = peel(expr.clone()) else {
+        return false;
+    };
+    let Some(ast::Expr::PathExpr(receiver)) = call.receiver() else {
+        return false;
+    };
+    let Some(name) = receiver.path().and_then(|path| path.as_single_name_ref()) else {
+        return false;
+    };
+    let Some(function) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    function
+        .param_list()
+        .into_iter()
+        .flat_map(|list| list.params())
+        .filter(|param| {
+            matches!(param.pat(), Some(ast::Pat::IdentPat(ident))
+                if ident.name().is_some_and(|param_name| param_name.text() == name.text()))
+        })
+        .filter_map(|param| param.ty())
+        .any(|ty| {
+            ty.syntax()
+                .descendants()
+                .filter_map(ast::NameRef::cast)
+                .any(|segment| segment.text() == "Query")
+        })
+}
+
 fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
     const MSG: &str = "this discards the error, so the failure goes unnoticed and its diagnosis is lost; log it, propagate it with `?`, or say in a `lint-allow` why it cannot matter";
     for arm in root.descendants().filter_map(ast::MatchArm::cast) {
         let body = arm.expr().and_then(|body| trivial(&body));
+        let scrutinee = arm
+            .syntax()
+            .ancestors()
+            .find_map(ast::MatchExpr::cast)
+            .and_then(|matched| matched.expr());
         if ignores_error(arm.pat().as_ref(), "Err")
             && body.is_some_and(|kind| ARM_BODIES.contains(&kind))
+            && !scrutinee.is_some_and(|value| is_query_lookup(&value))
         {
             cx.at(start(arm.syntax()), SWALLOW_RULE, MSG.into());
         }
@@ -587,6 +625,9 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .and_then(|block| trivial(&ast::Expr::BlockExpr(block)));
         if ignores_error(binding.pat().as_ref(), "Ok")
             && body.is_some_and(|kind| LET_ELSE_BODIES.contains(&kind))
+            && !binding
+                .initializer()
+                .is_some_and(|value| is_query_lookup(&value))
         {
             cx.at(start(binding.syntax()), SWALLOW_RULE, MSG.into());
         }
@@ -600,6 +641,7 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .and_then(|block| trivial(&ast::Expr::BlockExpr(block)));
         if ignores_error(test.pat().as_ref(), "Err")
             && body.is_some_and(|kind| IF_LET_BODIES.contains(&kind))
+            && !test.expr().is_some_and(|value| is_query_lookup(&value))
         {
             cx.at(start(branch.syntax()), SWALLOW_RULE, MSG.into());
         }
