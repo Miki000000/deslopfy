@@ -618,20 +618,21 @@ fn varies_per_call(arg: &ast::Expr) -> bool {
     let idents = |node: &SyntaxNode| -> Vec<String> {
         node.descendants_with_tokens()
             .filter_map(ra_ap_syntax::SyntaxElement::into_token)
-            .filter(|tok| tok.kind() == SyntaxKind::IDENT)
+            .filter(|tok| tok.kind() == SyntaxKind::IDENT && is_called_or_qualifier(tok))
             .map(|tok| tok.text().to_owned())
             .collect()
     };
     let mut names = idents(arg.syntax());
     let words: Vec<String> = string_tokens(arg.syntax())
         .iter()
-        .flat_map(|text| {
-            text.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .chain(names.clone())
+        .flat_map(|text| placeholders(text))
+        .chain(
+            arg.syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+                .filter(|tok| tok.kind() == SyntaxKind::IDENT)
+                .map(|tok| tok.text().to_owned()),
+        )
         .collect();
     for word in words {
         if let Some(init) = flow::init_before(&word, arg.syntax()) {
@@ -640,6 +641,29 @@ fn varies_per_call(arg: &ast::Expr) -> bool {
     }
     let has = |wanted: &str| names.iter().any(|name| name == wanted);
     MARKERS.iter().any(|marker| has(marker)) || has("fetch_add") && has("process") && has("id")
+}
+
+/// Whether the identifier is a function or method that is called, or a path segment before
+/// `::`; a variable that happens to be named `tempdir` is neither.
+fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let mut next = tok.next_token();
+    while let Some(following) = &next {
+        if following.kind() != SyntaxKind::WHITESPACE {
+            break;
+        }
+        next = following.next_token();
+    }
+    next.is_some_and(|following| matches!(following.text(), "(" | "::" | ":"))
+}
+
+/// The names written inside `{..}` placeholders of a format string (`{unique}`, `{n:>3}`).
+fn placeholders(text: &str) -> Vec<String> {
+    text.split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split(['}', ':']).next())
+        .filter(|name| !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The message that is true of this name: shared by several tests, or only persisting.

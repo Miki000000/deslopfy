@@ -108,6 +108,14 @@ fn second_sharer() {
 }
 
 #[test]
+fn bindings_named_like_markers() {
+    let tempdir = "cache";
+    let a = std::env::temp_dir().join(tempdir); //~ fixed-temp-path
+    let tempfile = "state";
+    let b = std::env::temp_dir().join(format!("{tempfile}.db")); //~ fixed-temp-path
+}
+
+#[test]
 fn writes_to_tmp() {
     std::fs::write("/tmp/ytm-out", b"x").expect("writes"); //~ fixed-temp-path: persists between runs
     let file = std::fs::File::create("/tmp/ytm-file").expect("creates"); //~ fixed-temp-path
