@@ -364,8 +364,8 @@ pub const RULES: [RuleInfo; 37] = [
         "partial-cmp-unwrap",
         Tier::OptIn,
         "`partial_cmp(..).unwrap()` in a sort or search comparator; use `total_cmp` for floats or `cmp` for `Ord`",
-        "the comparator panics on NaN, and since Rust 1.81 a non-total order can make the sort itself panic.",
-        "Use `total_cmp` for floats (NaN goes to the ends and -0.0 < 0.0) or `cmp` if the type is `Ord`.",
+        "the comparator panics on NaN, and since Rust 1.81 a non-total order can make the sort itself panic",
+        "use `total_cmp` for floats (NaN goes to the ends and -0.0 < 0.0) or `cmp` if the type is `Ord`",
     ),
     rule(
         "duration-unit-mismatch",
