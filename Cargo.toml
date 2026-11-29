@@ -9,6 +9,7 @@ repository = "https://github.com/Miki000000/deslopfy"
 readme = "README.md"
 keywords = ["lint", "ai", "static-analysis", "linter", "slop"]
 categories = ["development-tools::cargo-plugins"]
+exclude = ["assets/"]
 
 [lib]
 name = "deslopfy"

@@ -1,0 +1,99 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--bg0h:#1d2021;--bg:#282828;--bg1:#3c3836;--bg2:#504945;--fg:#ebdbb2;--fg4:#a89984;--gray:#928374;--red:#fb4934;--green:#b8bb26;--yellow:#fabd2f;--blue:#83a598;--purple:#d3869b;--aqua:#8ec07c;--orange:#fe8019}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg0h);color:var(--fg);font:15px/1.5 'JetBrainsMono Nerd Font Mono','DejaVu Sans Mono',monospace;padding:36px;width:1840px;font-variant-ligatures:none}
+h1{font-size:30px;color:var(--orange);letter-spacing:.5px} h1 span{color:var(--fg4);font-size:17px;font-weight:400;margin-left:14px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:22px}
+.card{background:var(--bg);border:1px solid var(--bg2);border-radius:12px;overflow:hidden}
+.head{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;background:var(--bg1);font-size:15px}
+.head b{font-weight:700} .before .head b{color:var(--red)} .after .head b{color:var(--green)}
+.checks span{margin-left:12px;font-size:13px} .ok{color:var(--green)} .no{color:var(--red)}
+.code{padding:12px 0;font-size:13.5px}
+.ln{display:flex;align-items:center;padding:0 14px 0 0;min-height:22px;white-space:pre}
+.ln .no{color:var(--bg2);width:44px;text-align:right;padding-right:16px;flex:none}
+.ln .src{flex:1}
+.ln.bad{background:rgba(251,73,52,.13);box-shadow:inset 4px 0 var(--red)} .ln.bad .no{color:var(--red)}
+.tag{font-size:11.5px;color:var(--bg0h);background:var(--yellow);border-radius:4px;padding:0 7px;margin-left:6px;font-weight:700}
+.cm{color:var(--gray);font-style:italic} .at{color:var(--aqua)} .st{color:var(--green)} .mc{color:var(--aqua)}
+.kw{color:var(--red)} .vr{color:var(--purple)} .ty{color:var(--yellow)} .nu{color:var(--purple)} .fn{color:var(--blue)}
+.term{margin-top:28px;background:var(--bg);border:1px solid var(--bg2);border-radius:12px;padding:16px 20px;font-size:13.5px}
+.term .cmd{color:var(--fg4);margin-bottom:8px} .term .cmd b{color:var(--green)}
+.f{margin:5px 0;color:var(--fg)} .path{color:var(--aqua)} .rule{color:var(--yellow);font-weight:700}
+.f code{color:var(--orange);font-family:inherit} .sum{margin-top:8px;color:var(--red);font-weight:700}
+.bugs{margin-top:28px;display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.bug{background:var(--bg);border:1px solid var(--bg2);border-top:3px solid var(--orange);border-radius:10px;padding:14px 16px;font-size:13.5px;color:var(--fg4)}
+.bug code{color:var(--orange);font-family:inherit}
+.bug b{color:var(--fg);display:block;margin-bottom:4px;font-size:14px}
+.note{margin-top:14px;color:var(--gray);font-size:12.5px}
+</style></head><body>
+<h1>deslopfy <span>Plausible AI code that compiles, passes clippy and its test, and still hides four bugs.</span></h1>
+<div class="cols">
+ <div class="card before"><div class="head"><b>before</b><div class="checks"><span class="ok">✓ clippy</span><span class="ok">✓ cargo test</span><span class="no">✗ deslopfy: 6 findings</span></div></div>
+  <div class="code"><div class="ln "><span class="no">1</span><span class="src"><span class="kw">use</span> std::path::<span class="ty">Path</span>;</span></div>
+<div class="ln "><span class="no">2</span><span class="src"><span class="kw">use</span> tokio::sync::mpsc::<span class="ty">UnboundedSender</span>;</span></div>
+<div class="ln "><span class="no">3</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">4</span><span class="src"><span class="kw">pub</span> <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">load_settings</span>(path: &amp;<span class="ty">Path</span>) -&gt; <span class="ty">Settings</span> {</span></div>
+<div class="ln bad"><span class="no">5</span><span class="src">    <span class="kw">let</span> text = std::fs::<span class="fn">read_to_string</span>(path).<span class="fn">unwrap_or_default</span>();</span><span class="tag">blocking-in-async</span><span class="tag">result-to-default</span></div>
+<div class="ln "><span class="no">6</span><span class="src">    <span class="fn">parse</span>(&amp;text).<span class="fn">unwrap_or_default</span>()</span></div>
+<div class="ln "><span class="no">7</span><span class="src">}</span></div>
+<div class="ln "><span class="no">8</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">9</span><span class="src"><span class="kw">pub</span> <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">save</span>(store: &amp;<span class="ty">Store</span>, events: &amp;<span class="ty">UnboundedSender</span>&lt;<span class="ty">Event</span>&gt;) {</span></div>
+<div class="ln bad"><span class="no">10</span><span class="src">    <span class="cm">// TODO: retry if the disk is busy</span></span><span class="tag">todo-marker</span></div>
+<div class="ln bad"><span class="no">11</span><span class="src">    <span class="kw">let</span> _ = store.<span class="fn">flush</span>().<span class="kw">await</span>;</span><span class="tag">drop-call-result</span></div>
+<div class="ln bad"><span class="no">12</span><span class="src">    <span class="kw">let</span> _ = events.<span class="fn">send</span>(<span class="ty">Event</span>::<span class="ty">Saved</span>);</span><span class="tag">drop-call-result</span></div>
+<div class="ln "><span class="no">13</span><span class="src">}</span></div>
+<div class="ln "><span class="no">14</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">15</span><span class="src"><span class="at">#[cfg(test)]</span></span></div>
+<div class="ln "><span class="no">16</span><span class="src"><span class="kw">mod</span> tests {</span></div>
+<div class="ln "><span class="no">17</span><span class="src">    <span class="kw">use</span> <span class="kw">super</span>::*;</span></div>
+<div class="ln "><span class="no">18</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">19</span><span class="src">    <span class="at">#[test]</span></span></div>
+<div class="ln "><span class="no">20</span><span class="src">    <span class="kw">fn</span> <span class="fn">parses_volume</span>() {</span></div>
+<div class="ln bad"><span class="no">21</span><span class="src">        <span class="kw">let</span> <span class="vr">Some</span>(settings) = <span class="fn">parse</span>(<span class="st">&quot;volume = 3&quot;</span>) <span class="kw">else</span> { <span class="kw">return</span> };</span><span class="tag">test-cannot-fail</span></div>
+<div class="ln "><span class="no">22</span><span class="src">        <span class="mc">assert_eq!</span>(settings.volume, <span class="nu">3</span>);</span></div>
+<div class="ln "><span class="no">23</span><span class="src">    }</span></div>
+<div class="ln "><span class="no">24</span><span class="src">}</span></div></div></div>
+ <div class="card after"><div class="head"><b>after</b><div class="checks"><span class="ok">✓ clippy</span><span class="ok">✓ cargo test</span><span class="ok">✓ deslopfy: 0 findings</span></div></div>
+  <div class="code"><div class="ln "><span class="no">1</span><span class="src"><span class="kw">use</span> std::io::<span class="ty">ErrorKind</span>;</span></div>
+<div class="ln "><span class="no">2</span><span class="src"><span class="kw">use</span> std::path::<span class="ty">Path</span>;</span></div>
+<div class="ln "><span class="no">3</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">4</span><span class="src"><span class="kw">use</span> color_eyre::eyre::{<span class="ty">Result</span>, <span class="ty">WrapErr</span> <span class="kw">as</span> _, eyre};</span></div>
+<div class="ln "><span class="no">5</span><span class="src"><span class="kw">use</span> tokio::sync::mpsc::<span class="ty">UnboundedSender</span>;</span></div>
+<div class="ln "><span class="no">6</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">7</span><span class="src"><span class="kw">pub</span> <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">load_settings</span>(path: &amp;<span class="ty">Path</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">Settings</span>&gt; {</span></div>
+<div class="ln "><span class="no">8</span><span class="src">    <span class="kw">let</span> text = <span class="kw">match</span> tokio::fs::<span class="fn">read_to_string</span>(path).<span class="kw">await</span> {</span></div>
+<div class="ln "><span class="no">9</span><span class="src">        <span class="vr">Ok</span>(text) =&gt; text,</span></div>
+<div class="ln "><span class="no">10</span><span class="src">        <span class="vr">Err</span>(error) <span class="kw">if</span> error.<span class="fn">kind</span>() == <span class="ty">ErrorKind</span>::<span class="ty">NotFound</span> =&gt; <span class="kw">return</span> <span class="vr">Ok</span>(<span class="ty">Settings</span>::<span class="fn">default</span>()),</span></div>
+<div class="ln "><span class="no">11</span><span class="src">        <span class="vr">Err</span>(error) =&gt; <span class="kw">return</span> <span class="vr">Err</span>(error).<span class="fn">wrap_err_with</span>(|| <span class="mc">format!</span>(<span class="st">&quot;reading {}&quot;</span>, path.<span class="fn">display</span>())),</span></div>
+<div class="ln "><span class="no">12</span><span class="src">    };</span></div>
+<div class="ln "><span class="no">13</span><span class="src">    <span class="fn">parse</span>(&amp;text).<span class="fn">ok_or_else</span>(|| <span class="mc">eyre!</span>(<span class="st">&quot;invalid settings in {}&quot;</span>, path.<span class="fn">display</span>()))</span></div>
+<div class="ln "><span class="no">14</span><span class="src">}</span></div>
+<div class="ln "><span class="no">15</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">16</span><span class="src"><span class="kw">pub</span> <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">save</span>(store: &amp;<span class="ty">Store</span>, events: &amp;<span class="ty">UnboundedSender</span>&lt;<span class="ty">Event</span>&gt;) -&gt; <span class="ty">Result</span>&lt;()&gt; {</span></div>
+<div class="ln "><span class="no">17</span><span class="src">    store.<span class="fn">flush</span>().<span class="kw">await</span>.<span class="fn">wrap_err</span>(<span class="st">&quot;flushing settings&quot;</span>)?;</span></div>
+<div class="ln "><span class="no">18</span><span class="src">    events.<span class="fn">send</span>(<span class="ty">Event</span>::<span class="ty">Saved</span>).<span class="fn">wrap_err</span>(<span class="st">&quot;nobody is listening for saves&quot;</span>)?;</span></div>
+<div class="ln "><span class="no">19</span><span class="src">    <span class="vr">Ok</span>(())</span></div>
+<div class="ln "><span class="no">20</span><span class="src">}</span></div>
+<div class="ln "><span class="no">21</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">22</span><span class="src"><span class="at">#[cfg(test)]</span></span></div>
+<div class="ln "><span class="no">23</span><span class="src"><span class="kw">mod</span> tests {</span></div>
+<div class="ln "><span class="no">24</span><span class="src">    <span class="kw">use</span> <span class="kw">super</span>::*;</span></div>
+<div class="ln "><span class="no">25</span><span class="src">&nbsp;</span></div>
+<div class="ln "><span class="no">26</span><span class="src">    <span class="at">#[test]</span></span></div>
+<div class="ln "><span class="no">27</span><span class="src">    <span class="kw">fn</span> <span class="fn">parses_volume</span>() {</span></div>
+<div class="ln "><span class="no">28</span><span class="src">        <span class="kw">let</span> settings = <span class="fn">parse</span>(<span class="st">&quot;volume = 3&quot;</span>).<span class="fn">expect</span>(<span class="st">&quot;a valid line parses&quot;</span>);</span></div>
+<div class="ln "><span class="no">29</span><span class="src">        <span class="mc">assert_eq!</span>(settings.volume, <span class="nu">3</span>);</span></div>
+<div class="ln "><span class="no">30</span><span class="src">    }</span></div>
+<div class="ln "><span class="no">31</span><span class="src">}</span></div></div></div>
+</div>
+<div class="term"><div class="cmd">$ <b>cargo deslopfy</b></div>
+<div class="f"><span class="path">src/lib.rs:5:16:</span> <span class="rule">[blocking-in-async]</span> blocking <code>std::fs::read_to_string</code> inside async code stalls the runtime worker; use the async equivalent (<code>tokio::fs</code>, <code>tokio::time::sleep</code>, <code>tokio::process</code>) or move it into <code>spawn_blocking</code>/<code>std::thread</code></div><div class="f"><span class="path">src/lib.rs:5:46:</span> <span class="rule">[result-to-default]</span> <code>read_to_string</code> fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with <code>?</code>, match the expected error (e.g. <code>NotFound</code>) and log or return the rest, or justify the fallback in a <code>lint-allow</code></div><div class="f"><span class="path">src/lib.rs:10:5:</span> <span class="rule">[todo-marker]</span> <code>TODO</code> marks deferred work in a comment, which gets forgotten; finish it now or delete the comment</div><div class="f"><span class="path">src/lib.rs:11:5:</span> <span class="rule">[drop-call-result]</span> <code>let _ = ..</code> throws away the <code>Result</code> of <code>flush</code>; propagate it with <code>?</code>, log it, or branch on <code>.is_err()</code></div><div class="f"><span class="path">src/lib.rs:12:5:</span> <span class="rule">[drop-call-result]</span> <code>let _ = ..</code> throws away the <code>Result</code> of <code>send</code>; propagate it with <code>?</code>, log it, or branch on <code>.is_err()</code></div><div class="f"><span class="path">src/lib.rs:21:57:</span> <span class="rule">[test-cannot-fail]</span> this can leave the test early or skip its assertions and still pass, so broken code goes unnoticed; use <code>let .. else { panic!(&quot;..&quot;) }</code> or <code>.expect(&quot;..&quot;)</code> (both allowed in tests) and assert in every branch</div>
+<div class="sum">deslopfy: 6 violation(s) in 1 file(s)</div></div>
+<div class="bugs">
+ <div class="bug"><b>Lost settings</b>A permission error or a broken path reads as an empty file, and the app quietly runs on defaults.</div>
+ <div class="bug"><b>Stalled runtime</b><code>std::fs</code> inside <code>async fn</code> blocks a tokio worker on every load.</div>
+ <div class="bug"><b>Fake save</b>A failed flush and a send to a dead listener are dropped silently, so a save that never reached disk looks like it worked.</div>
+ <div class="bug"><b>Test that cannot fail</b>If <code>parse</code> breaks, the <code>let … else { return }</code> exits early and the test still passes.</div>
+</div>
+<div class="note">Both versions compile with clippy's default lints and pass their test; findings are verbatim deslopfy output. <code>Settings</code>, <code>Store</code>, <code>Event</code> and <code>parse</code> are defined below each snippet.</div>
+</body></html>
