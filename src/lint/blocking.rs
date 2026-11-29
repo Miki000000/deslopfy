@@ -1,4 +1,4 @@
-use ra_ap_syntax::ast::{self, AstNode as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, WalkEvent};
 
 use super::Findings;
@@ -129,26 +129,15 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
     };
     let mut found = Found::default();
     async_bodies(root, None, &walk, &mut found);
+    let startup = startup_zones(root);
     let sites: Vec<Site> = found
         .sites
         .into_iter()
         .filter(|site| !cx.in_test_at(root, site.offset))
+        .filter(|site| site.rule != RULE || !in_startup(&startup, site.offset))
         .collect();
     for site in sites {
-        let msg = match site.rule {
-            PROBE_RULE => format!(
-                "`{}` hits the filesystem inside async code and stalls the runtime worker; use `tokio::fs` or move it into `spawn_blocking`",
-                site.what
-            ),
-            UNANALYZABLE_RULE => format!(
-                "`{}` has arms this linter cannot read, so blocking calls inside go unchecked; write the arms as `pattern = future => handler`",
-                site.what
-            ),
-            _ => format!(
-                "blocking `{}` inside async code stalls the runtime worker; use the async equivalent (`tokio::fs`, `tokio::time::sleep`, `tokio::process`) or move it into `spawn_blocking`/`std::thread`",
-                site.what
-            ),
-        };
+        let msg = site_message(&site);
         cx.at(site.offset, site.rule, msg);
     }
     let Some(facts) = file.facts else { return };
@@ -156,6 +145,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
         .calls
         .into_iter()
         .filter(|call| !cx.in_test_at(root, call.offset))
+        .filter(|call| !in_startup(&startup, call.offset))
         .collect();
     for call in calls {
         if let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) {
@@ -169,6 +159,88 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
             );
         }
     }
+}
+
+fn site_message(site: &Site) -> String {
+    match site.rule {
+        PROBE_RULE => format!(
+            "`{}` hits the filesystem inside async code and stalls the runtime worker; use `tokio::fs` or move it into `spawn_blocking`",
+            site.what
+        ),
+        UNANALYZABLE_RULE => format!(
+            "`{}` has arms this linter cannot read, so blocking calls inside go unchecked; write the arms as `pattern = future => handler`",
+            site.what
+        ),
+        _ => format!(
+            "blocking `{}` inside async code stalls the runtime worker; use the async equivalent (`tokio::fs`, `tokio::time::sleep`, `tokio::process`) or move it into `spawn_blocking`/`std::thread`",
+            site.what
+        ),
+    }
+}
+
+/// Calls after which an async `main` is no longer single-threaded startup: other tasks may
+/// already be running, so a blocking call from here on stalls them.
+const STARTUP_ENDERS: [&str; 6] = [
+    "spawn",
+    "spawn_local",
+    "spawn_blocking",
+    "serve",
+    "run",
+    "bind",
+];
+
+/// The byte ranges of an async `main` (or `#[tokio::main]`/`#[actix_web::main]` fn) that run
+/// before its first `.await` or call that starts other work: nothing else is alive there, so
+/// blocking cannot stall anything. A spawn hidden in a library constructor is not seen.
+fn startup_zones(root: &SyntaxNode) -> Vec<std::ops::Range<usize>> {
+    root.descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.async_token().is_some() && is_main(function))
+        .filter_map(|function| {
+            let body = function.body()?;
+            let begin: usize = body.syntax().text_range().start().into();
+            let end: usize = body.syntax().text_range().end().into();
+            let cutoff = body
+                .syntax()
+                .descendants()
+                .filter(ends_startup)
+                .map(|node| usize::from(node.text_range().start()))
+                .min()
+                .unwrap_or(end);
+            Some(begin..cutoff)
+        })
+        .collect()
+}
+
+fn is_main(function: &ast::Fn) -> bool {
+    let named = function.name().is_some_and(|name| name.text() == "main");
+    let attributed = super::attrs::attrs_of(function.syntax()).any(|attr| {
+        super::attrs::path_of(&attr)
+            .last()
+            .is_some_and(|last| last == "main")
+    });
+    named || attributed
+}
+
+fn ends_startup(node: &SyntaxNode) -> bool {
+    if node.kind() == SyntaxKind::AWAIT_EXPR {
+        return true;
+    }
+    let name = if let Some(call) = ast::CallExpr::cast(node.clone()) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            return false;
+        };
+        callee.path().and_then(|path| path.segment()?.name_ref())
+    } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        call.name_ref()
+    } else {
+        return false;
+    };
+    name.is_some_and(|name| STARTUP_ENDERS.contains(&name.text()))
+}
+
+fn in_startup(zones: &[std::ops::Range<usize>], offset: usize) -> bool {
+    zones.iter().any(|zone| zone.contains(&offset))
 }
 
 /// What a sync function body blocks on and which crate functions it calls, for the call graph.
