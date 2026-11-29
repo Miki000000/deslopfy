@@ -371,7 +371,7 @@ pub const RULES: [RuleInfo; 37] = [
         "duration-unit-mismatch",
         Tier::OptIn,
         "a `Duration` built or read in a unit other than the one the name says (`from_secs(timeout_ms)`); use the constructor of the name's unit or rename",
-        "swapped units are a 1000x error that compiles and passes tests.",
-        "Convert with the constructor of the unit in the name (`from_millis(x_ms)`) or rename the value.",
+        "swapped units are an error of a factor of 1000 or more that compiles and passes tests",
+        "convert with the constructor of the unit in the name (`from_millis(x_ms)`) or rename the value",
     ),
 ];

@@ -2,7 +2,7 @@
 //! in, which compiles and gives a result off by a factor of 1000.
 
 use ra_ap_syntax::SyntaxNode;
-use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, BinaryOp, HasArgList as _, HasName as _};
 
 use super::Findings;
 use super::paths::segments;
@@ -53,16 +53,27 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for node in root.descendants() {
         if let Some(call) = ast::CallExpr::cast(node.clone()) {
             constructor_arg(cx, &call);
-        } else if let Some(stmt) = ast::LetStmt::cast(node) {
+        } else if let Some(stmt) = ast::LetStmt::cast(node.clone()) {
             let_binding(cx, &stmt);
+        } else if let Some(field) = ast::RecordExprField::cast(node.clone()) {
+            if let (Some(name), Some(value)) = (field.name_ref(), field.expr()) {
+                sink(cx, field.syntax(), name.text(), &value);
+            }
+        } else if let Some(assign) = ast::BinExpr::cast(node)
+            && assign.op_kind() == Some(BinaryOp::Assignment { op: None })
+            && let (Some(target), Some(value)) = (assign.lhs(), assign.rhs())
+            && let Some((name, _)) = named_unit(&target)
+        {
+            sink(cx, assign.syntax(), &name, &value);
         }
     }
 }
 
 fn unit_of_name(name: &str) -> Option<Unit> {
+    let lowered = name.to_ascii_lowercase();
     SUFFIXES
         .iter()
-        .find(|(suffix, _)| name.ends_with(suffix))
+        .find(|(suffix, _)| lowered.ends_with(suffix))
         .map(|&(_, unit)| unit)
 }
 
@@ -106,7 +117,7 @@ fn named_unit(expr: &ast::Expr) -> Option<(String, Unit)> {
 }
 
 /// The unit of a `d.as_secs()`-style call, with the call as written.
-fn read_unit(expr: &ast::Expr) -> Option<(String, Unit)> {
+fn read_unit(expr: &ast::Expr) -> Option<(String, Unit, String)> {
     let ast::Expr::MethodCallExpr(call) = expr else {
         return None;
     };
@@ -114,7 +125,8 @@ fn read_unit(expr: &ast::Expr) -> Option<(String, Unit)> {
         return None;
     }
     let unit = Unit::from_api(call.name_ref()?.text().strip_prefix("as_")?)?;
-    Some((call.syntax().text().to_string(), unit))
+    let receiver = call.receiver()?.syntax().text().to_string();
+    Some((call.syntax().text().to_string(), unit, receiver))
 }
 
 fn constructor_unit(call: &ast::CallExpr) -> Option<Unit> {
@@ -138,7 +150,20 @@ fn constructor_arg(cx: &mut Findings<'_>, call: &ast::CallExpr) {
         return;
     };
     let arg = peel(arg);
-    let Some((what, held)) = named_unit(&arg).or_else(|| read_unit(&arg)) else {
+    let (what, held, fix) = if let Some((name, held)) = named_unit(&arg) {
+        let right = held.api();
+        (
+            name.clone(),
+            held,
+            format!("use `Duration::from_{right}({name})` or rename"),
+        )
+    } else if let Some((call_text, held, receiver)) = read_unit(&arg) {
+        (
+            call_text,
+            held,
+            format!("use the `Duration` itself (`{receiver}`) or rename"),
+        )
+    } else {
         return;
     };
     if held != unit {
@@ -146,7 +171,7 @@ fn constructor_arg(cx: &mut Findings<'_>, call: &ast::CallExpr) {
         cx.report(
             call.syntax(),
             RULE,
-            format!("`{what}` is in {right} but `Duration::from_{used}` reads {used}; swapped units are a 1000x error that compiles and passes tests; use `Duration::from_{right}({what})` or rename"),
+            format!("`{what}` is in {right} but `Duration::from_{used}` reads {used}; swapped units are an error of a factor of 1000 or more that compiles and passes tests; {fix}"),
         );
     }
 }
@@ -155,23 +180,27 @@ fn let_binding(cx: &mut Findings<'_>, stmt: &ast::LetStmt) {
     let Some(ast::Pat::IdentPat(pat)) = stmt.pat() else {
         return;
     };
-    let Some(name) = pat.name() else { return };
-    let Some(named) = unit_of_name(name.text()) else {
+    let (Some(name), Some(init)) = (pat.name(), stmt.initializer()) else {
         return;
     };
-    let Some((what, read)) = stmt
-        .initializer()
-        .map(peel)
-        .and_then(|init| read_unit(&init))
-    else {
+    sink(cx, stmt.syntax(), name.text(), &init);
+}
+
+/// A place named in some unit receiving a `d.as_<unit>()` of another: a `let`, a struct literal
+/// field or an assignment.
+fn sink(cx: &mut Findings<'_>, at: &SyntaxNode, name: &str, value: &ast::Expr) {
+    let Some(named) = unit_of_name(name) else {
+        return;
+    };
+    let Some((what, read, _)) = read_unit(&peel(value.clone())) else {
         return;
     };
     if named != read {
         let (right, wrong) = (named.api(), read.api());
         cx.report(
-            stmt.syntax(),
+            at,
             RULE,
-            format!("`{name}` is named in {right} but `{what}` returns {wrong}; swapped units are a 1000x error that compiles and passes tests; use `as_{right}()` or rename"),
+            format!("`{name}` is named in {right} but `{what}` returns {wrong}; swapped units are an error of a factor of 1000 or more that compiles and passes tests; use `as_{right}()` or rename"),
         );
     }
 }
