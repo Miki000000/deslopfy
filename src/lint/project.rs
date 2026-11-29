@@ -153,6 +153,14 @@ pub struct CrateFacts {
     /// reachable from outside from one only the crate itself can see.
     pub(crate) pub_modules: BTreeSet<String>,
     pub(crate) has_lib: bool,
+    /// Top-level modules declared in `src/lib.rs` and in `src/main.rs`: one declared in both is
+    /// compiled twice, once per crate, and each compilation judges what is dead on its own.
+    pub(crate) lib_modules: BTreeSet<String>,
+    pub(crate) bin_modules: BTreeSet<String>,
+    /// Macros called without a path that std does not provide, and macros the crate defines:
+    /// a name in the first and not the second comes from a `#[macro_use] extern crate`.
+    pub(crate) bare_macros: BTreeSet<String>,
+    pub(crate) local_macros: BTreeSet<String>,
     /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
     /// assertion, a panic), so a test that calls one is not empty.
     pub(crate) helper_fns: Vec<HelperFn>,
@@ -474,6 +482,43 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
     }
 }
 
+/// Macros of the standard library and the language, which need no `#[macro_use]`.
+const STD_MACROS: [&str; 33] = [
+    "println",
+    "print",
+    "eprintln",
+    "eprint",
+    "format",
+    "format_args",
+    "write",
+    "writeln",
+    "vec",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "panic",
+    "unreachable",
+    "unimplemented",
+    "todo",
+    "matches",
+    "dbg",
+    "cfg",
+    "env",
+    "option_env",
+    "include",
+    "include_str",
+    "include_bytes",
+    "concat",
+    "stringify",
+    "line",
+    "file",
+    "column",
+    "module_path",
+];
+
 /// Which names production and test code mention, and which modules are `pub`.
 fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
     let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
@@ -486,6 +531,27 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             facts.pub_modules.extend([name.text().to_owned()]);
         }
     }
+    let declared: BTreeSet<String> = root
+        .children()
+        .filter_map(ast::Module::cast)
+        .filter_map(|module| Some(module.name()?.text().to_owned()))
+        .collect();
+    if file.path == "src/lib.rs" {
+        facts.lib_modules.extend(declared);
+    } else if file.path == "src/main.rs" {
+        facts.bin_modules.extend(declared);
+    }
+    for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+        let bare = mac.path().and_then(|path| path.as_single_name_ref());
+        if let Some(name) = bare.filter(|name| !STD_MACROS.contains(&name.text())) {
+            facts.bare_macros.extend([name.text().to_owned()]);
+        }
+    }
+    facts.local_macros.extend(
+        root.descendants()
+            .filter_map(ast::MacroRules::cast)
+            .filter_map(|defined| Some(defined.name()?.text().to_owned())),
+    );
     for name in root.descendants().filter_map(ast::NameRef::cast) {
         let mentioned = name.text().to_owned();
         if in_tests_dir || super::attrs::in_test(name.syntax()) {

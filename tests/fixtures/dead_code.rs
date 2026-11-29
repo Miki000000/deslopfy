@@ -23,6 +23,27 @@ struct Holder {
     unread: u8,
 }
 
+#[allow(dead_code)] //~ silenced-dead-code: used in production code
+fn used_elsewhere() {}
+
+struct Runner;
+
+impl System for Runner {
+    fn run(&mut self) {
+        if ready {
+            direction = utils::used_elsewhere();
+        }
+    }
+}
+
+#[allow(unused_imports)] //~ silenced-dead-code: macros of this `#[macro_use]` crate
+#[macro_use]
+extern crate log;
+
+fn logs() {
+    warn!("careful");
+}
+
 fn statements() {
     #[allow(unused_variables)] //~ silenced-dead-code: hides something unused
     let ignored = 1;

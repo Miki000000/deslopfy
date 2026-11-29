@@ -137,24 +137,66 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
     cx.at(attr.syntax().text_range().start().into(), RULE, msg);
 }
 
-/// The message for an `allow` that stays on a dead or unused thing, by what is true of it.
+/// The message for an `allow` that stays on a dead or unused thing, by what is true of it: what
+/// the crate does with the item decides, not only whether it is `pub`.
 fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFacts<'_>) -> String {
+    if target.kind() == SyntaxKind::EXTERN_CRATE && macros_used_bare(target, file.facts) {
+        return format!(
+            "the allow of `{lint}` suppresses nothing, because the macros of this `#[macro_use]` crate are called without a path; remove it"
+        );
+    }
     let Some(known) = name.filter(|_| lint == DEAD_CODE) else {
         return format!(
             "this allow hides something unused, so it stays in the code unseen; remove the unused code instead of silencing `{lint}`"
         );
     };
+    if compiled_twice(file) {
+        return format!(
+            "dead item in the binary: this module is compiled twice (lib and bin), and the bin never uses `{known}`, so rustc warns there; make the bin use the lib's item instead of redeclaring the module"
+        );
+    }
+    let facts = file.facts;
+    if facts.is_some_and(|known_facts| known_facts.prod_refs.contains(known)) {
+        return format!(
+            "the allow of `{lint}` suppresses nothing, because `{known}` is used in production code; remove it"
+        );
+    }
     if reachable_from_outside(target, file) {
         return format!(
             "the allow of `{lint}` suppresses nothing, because `{known}` is `pub` and reachable from the crate root; remove it"
         );
     }
-    if used_only_by_tests(known, file.facts) {
+    if used_only_by_tests(known, facts) {
         return format!(
             "`{known}` is used only by tests; put `#[cfg(test)]` on the item instead of silencing `{lint}`"
         );
     }
     format!("dead item: wire `{known}` up or delete it instead of silencing `{lint}`")
+}
+
+/// A `#[macro_use] extern crate` while some macro is called without a path and is neither
+/// std's nor defined here: that is what the attribute brings in.
+fn macros_used_bare(target: &SyntaxNode, facts: Option<&CrateFacts>) -> bool {
+    let macro_use = attrs::attrs_of(target)
+        .any(|attr| attrs::tokens_of(&attr).iter().any(|tok| tok == "macro_use"));
+    macro_use
+        && facts.is_some_and(|known| {
+            known
+                .bare_macros
+                .iter()
+                .any(|name| !known.local_macros.contains(name))
+        })
+}
+
+/// The file's top-level module is declared by both `src/lib.rs` and `src/main.rs`.
+fn compiled_twice(file: &FileFacts<'_>) -> bool {
+    let Some(facts) = file.facts else {
+        return false;
+    };
+    file.origin
+        .module()
+        .get(1)
+        .is_some_and(|top| facts.lib_modules.contains(top) && facts.bin_modules.contains(top))
 }
 
 fn used_only_by_tests(name: &str, facts: Option<&CrateFacts>) -> bool {
