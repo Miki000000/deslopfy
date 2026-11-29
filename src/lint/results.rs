@@ -341,9 +341,15 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         else {
             continue;
         };
-        let msg = format!(
-            "`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"
-        );
+        let msg = if logs_its_error(&call) {
+            format!(
+                "`{source}` falls back to a made-up default; the error is logged but the program carries on with wrong data; propagate with `?` or match the expected error (e.g. `NotFound`)"
+            )
+        } else {
+            format!(
+                "`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"
+            )
+        };
         cx.at(start(method.syntax()), DEFAULT_RULE, msg);
     }
 }
@@ -380,6 +386,44 @@ fn feeds_default(call: &ast::MethodCallExpr) -> bool {
         .and_then(ast::MethodCallExpr::cast)
         .and_then(|outer| outer.name_ref())
         .is_some_and(|name| DEFAULTING.contains(&name.text()))
+}
+
+/// Whether the closure of an `unwrap_or_else`/`map_or_else` hands its error parameter to a log
+/// or print macro, so the failure leaves a trace even though the value is still invented.
+fn logs_its_error(call: &ast::MethodCallExpr) -> bool {
+    const LOGGERS: [&str; 7] = [
+        "error", "warn", "info", "debug", "trace", "eprintln", "eprint",
+    ];
+    let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list().and_then(|args| args.args().next())
+    else {
+        return false;
+    };
+    let Some(ast::Pat::IdentPat(param)) = closure
+        .param_list()
+        .and_then(|list| list.params().next())
+        .and_then(|param| param.pat())
+    else {
+        return false;
+    };
+    let Some(name) = param.name().map(|name| name.text().to_owned()) else {
+        return false;
+    };
+    closure
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|mac| {
+            mac.path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|logger| LOGGERS.contains(&logger.text()))
+        })
+        .any(|mac| {
+            mac.syntax()
+                .text()
+                .to_string()
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .any(|word| word == name)
+        })
 }
 
 /// A call whose value is thrown away at once; `drop-call-result` owns that case.

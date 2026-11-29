@@ -30,6 +30,11 @@ async fn awaited(tx: Sender, handle: Handle) {
     let flushed = tx.flush().await.unwrap_or_default(); //~ result-to-default
 }
 
+fn logged(path: &Path) {
+    let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() }); //~ result-to-default
+    let b = fs::read(path).map_or_else(|err| { eprintln!("{}", err); 0 }, |bytes| bytes.len()); //~ result-to-default
+}
+
 fn builders() {
     let defaulted = fs::read(path).ok().unwrap_or(fallback); //~ result-to-default
     let counted = fs::read(path).map_or(0, |bytes| bytes.len()); //~ result-to-default

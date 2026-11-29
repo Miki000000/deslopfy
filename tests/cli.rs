@@ -79,6 +79,33 @@ mod tests {
     const SHORT_NAME: &str = "pub fn first() {\n    // TODO: finish it\n}\n";
 
     #[test]
+    fn a_logged_fallback_gets_its_own_message_and_a_silent_one_the_trace_message() {
+        let project = Project::new(
+            "default_messages",
+            &[(
+                "src/lib.rs",
+                "pub fn silent(p: &str) -> Vec<u8> { std::fs::read(p).unwrap_or_default() }\n\
+                 pub fn logged(p: &str) -> Vec<u8> { std::fs::read(p).unwrap_or_else(|e| { eprintln!(\"{e}\"); Vec::new() }) }\n",
+            )],
+        );
+        let output = project.run(&[]);
+        let text = stdout(&output);
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("[result-to-default]"))
+            .collect();
+        assert_eq!(lines.len(), 2, "both found: {text}");
+        assert!(
+            lines.iter().any(|line| line.contains("with no trace")),
+            "silent: {text}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("error is logged")),
+            "logged: {text}"
+        );
+    }
+
+    #[test]
     fn a_clean_project_exits_0() {
         let project = Project::new("clean_project", &[("src/lib.rs", "pub fn first() {}\n")]);
         let output = project.run(&[]);
