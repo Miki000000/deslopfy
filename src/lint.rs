@@ -13,6 +13,7 @@ use crate::rules::{RULES, RuleInfo, is_builtin};
 
 pub mod attrs;
 mod blocking;
+mod collections;
 mod comments;
 pub mod flow;
 mod hygiene;
@@ -191,6 +192,7 @@ impl Check for Builtin {
         select_timer::check(out, root, uses);
         hygiene::check(out, root, file.file_facts());
         test_rules::check(out, root, uses);
+        collections::check(out, root);
     }
 }
 

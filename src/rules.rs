@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 35] = [
+pub const RULES: [RuleInfo; 36] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -359,5 +359,12 @@ pub const RULES: [RuleInfo; 35] = [
         "SQL built with `format!` interpolation; bind parameters instead",
         "interpolated values open the query to SQL injection",
         "bind parameters instead",
+    ),
+    rule(
+        "partial-cmp-unwrap",
+        Tier::OptIn,
+        "`partial_cmp(..).unwrap()` in a sort or search comparator; use `total_cmp` for floats or `cmp` for `Ord`",
+        "the comparator panics on NaN, and since Rust 1.81 a non-total order can make the sort itself panic.",
+        "Use `total_cmp` for floats (NaN goes to the ends and -0.0 < 0.0) or `cmp` if the type is `Ord`.",
     ),
 ];
