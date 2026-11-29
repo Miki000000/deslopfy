@@ -290,15 +290,19 @@ fn in_help_or_doc_attr(tok: &ra_ap_syntax::SyntaxToken) -> bool {
     before.is_some_and(|key| HELP_KEYS.contains(&key.text()))
 }
 
-/// Phrases that mean "fill this in" wherever they appear in a string. Each is spelled out here
-/// because that is what the rule looks for.
-const PLACEHOLDER_PHRASES: [&str; 6] = [
+/// Phrases that mean "fill this in" wherever they appear in a string, as whole words. Each is
+/// spelled out here because that is what the rule looks for.
+const PLACEHOLDER_PHRASES: [&str; 4] = [
     "changeme", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
     "change-me", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
     "lorem ipsum", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "replace with your", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+];
+/// Phrases that are a placeholder only as the whole string: inside a sentence they are a
+/// question or an instruction to the user ("Do you want to replace this file?").
+const WHOLE_STRING_PHRASES: [&str; 2] = [
     "replace me", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
     "replace this", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
-    "replace with your", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
 ];
 /// Hosts RFC 2606 reserves for documentation.
 const RESERVED_HOSTS: [&str; 3] = [
@@ -306,32 +310,46 @@ const RESERVED_HOSTS: [&str; 3] = [
     "example.org", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
     "example.net", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
 ];
+const ANGLE_YOUR: &str = "<your";
 const YOUR: &str = "your";
-const HERE_ENDINGS: [&str; 3] = ["_here", "-here", " here"];
+const HERE_ENDINGS: [&str; 2] = ["_here", "-here"];
+
+/// Whether `phrase` appears in `text` with no letter or digit touching either end.
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase).any(|(at, found)| {
+        let before = text.get(..at).and_then(|head| head.chars().next_back());
+        let after = text
+            .get(at + found.len()..)
+            .and_then(|tail| tail.chars().next());
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
 
 fn is_placeholder_text(text: &str) -> bool {
     let lower = text.to_lowercase();
-    let after_your = |start: &str| -> Vec<String> {
+    // Because "Enter your password here" is a sentence for the user, only a single word counts.
+    let your_here = lower.split_whitespace().any(|word| {
+        word.match_indices(YOUR).any(|(at, found)| {
+            word.get(at + found.len()..).is_some_and(|rest| {
+                rest.starts_with(['_', '-']) && HERE_ENDINGS.iter().any(|end| rest.contains(end))
+            })
+        })
+    });
+    let angle = lower.match_indices(ANGLE_YOUR).any(|(at, found)| {
         lower
-            .match_indices(start)
-            .filter_map(|(at, found)| lower.get(at + found.len()..))
-            .filter(|rest| rest.starts_with(SEPARATORS))
-            .map(str::to_owned)
-            .collect()
-    };
-    let your_here = after_your(YOUR)
-        .iter()
-        .any(|rest| HERE_ENDINGS.iter().any(|ending| rest.contains(ending)));
-    let angle = !after_your("<your").is_empty();
+            .get(at + found.len()..)
+            .is_some_and(|rest| rest.starts_with(SEPARATORS))
+    });
     let insert_here = lower
         .split_once("insert ")
         .is_some_and(|(_, rest)| rest.contains(" here"));
     your_here
         || angle
         || insert_here
+        || WHOLE_STRING_PHRASES.contains(&lower.trim())
         || PLACEHOLDER_PHRASES
             .iter()
-            .any(|phrase| lower.contains(phrase))
+            .any(|phrase| contains_phrase(&lower, phrase))
 }
 
 /// A string that is nothing but a URL or `host[:port]` on `example.com`, `.org` or `.net`

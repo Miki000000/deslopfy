@@ -5,7 +5,7 @@ const TOKEN: &str = "<your token>"; //~ placeholder-literal: placeholder text
 const PASS: &str = "changeme"; //~ placeholder-literal: placeholder text
 const OTHER: &str = "Change-Me"; //~ placeholder-literal
 const SECRET: &str = "Your_Secret_Here"; //~ placeholder-literal
-const NOTE: &str = "replace this with the real one"; //~ placeholder-literal
+const NOTE: &str = "Replace this"; //~ placeholder-literal
 const FILL: &str = "insert your key here"; //~ placeholder-literal
 const TEXT: &str = "Lorem ipsum dolor"; //~ placeholder-literal
 const URL: &str = "https://example.com"; //~ placeholder-literal: reserved example host
@@ -31,6 +31,11 @@ struct Args {
 struct Cli;
 
 //@ file: src/clean.rs
+const PROMPT: &str = "Enter your password here";
+const PROMPT2: &str = "Type your message here";
+const ASK: &str = "Do you want to replace this file?";
+const LONGER: &str = "replace this with the real one";
+const EVENT: &str = "OnExchangeMessage";
 const MAIL: &str = "alice@example.com";
 const A: &str = "TODO";
 const B: &str = "xxx";
