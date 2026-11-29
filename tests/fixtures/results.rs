@@ -140,6 +140,17 @@ async fn run(query: Query<'_, Sqlite, Args>, pool: Pool) {
     let Ok(row) = query.get(&pool) else { return }; //~ swallowed-error
 }
 
+//@ file: src/identity.rs
+use std::fs;
+
+fn identity(p: PathBuf, path: PathBuf, other: PathBuf) {
+    let a = fs::canonicalize(&p).unwrap_or(p); //~ swallowed-error
+    let b = fs::canonicalize(&path).unwrap_or(path.clone()); //~ swallowed-error
+    let c = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf()); //~ swallowed-error
+    let d = fs::canonicalize(&path).unwrap_or(other);
+    let e = fs::canonicalize(&path).unwrap_or(path.join("x"));
+}
+
 //@ file: src/clean.rs
 async fn quiet(tx: Sender) -> color_eyre::Result<()> {
     tx.send(1)?;

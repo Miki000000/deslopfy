@@ -344,6 +344,14 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         else {
             continue;
         };
+        if falls_back_to_input(&call) {
+            cx.at(
+                start(method.syntax()),
+                SWALLOW_RULE,
+                format!("`{source}` falls back to its own input on error, so the cause is lost and later checks (containment, dedup) see the unresolved value; match the expected error or justify it in a `lint-allow`"),
+            );
+            continue;
+        }
         let msg = if logs_its_error(&call) {
             format!(
                 "`{source}` falls back to a made-up default; the error is logged but the program carries on with wrong data; propagate with `?` or match the expected error (e.g. `NotFound`)"
@@ -407,6 +415,74 @@ fn feeds_default(call: &ast::MethodCallExpr) -> bool {
         current = outer;
     }
     false
+}
+
+/// `f(&x).unwrap_or(x)`: the fallback is the very value the failed call was given, possibly
+/// copied (`x.clone()`, `.to_owned()`, `.to_path_buf()`, `.into()`). Not an invented default.
+fn falls_back_to_input(call: &ast::MethodCallExpr) -> bool {
+    let Some(name) = call.name_ref().map(|name| name.text().to_owned()) else {
+        return false;
+    };
+    let first = call.arg_list().and_then(|args| args.args().next());
+    let fallback = match (name.as_str(), first) {
+        ("unwrap_or", Some(value)) => Some(value),
+        ("unwrap_or_else", Some(ast::Expr::ClosureExpr(closure))) => closure.body().map(|body| {
+            if let ast::Expr::BlockExpr(block) = &body {
+                block
+                    .stmt_list()
+                    .and_then(|list| list.tail_expr())
+                    .unwrap_or(body)
+            } else {
+                body
+            }
+        }),
+        _ => None,
+    };
+    let Some(bound) = fallback.and_then(|value| copied_binding(&value)) else {
+        return false;
+    };
+    let mut source = call.receiver();
+    while let Some(ast::Expr::MethodCallExpr(inner)) = &source
+        && inner
+            .name_ref()
+            .is_some_and(|n| PASSTHROUGH.contains(&n.text()))
+    {
+        source = inner.receiver();
+    }
+    let (args, receiver) = match source {
+        Some(ast::Expr::CallExpr(invoked)) => (invoked.arg_list(), None),
+        Some(ast::Expr::MethodCallExpr(invoked)) => (invoked.arg_list(), invoked.receiver()),
+        _ => return false,
+    };
+    args.into_iter()
+        .flat_map(|list| list.args())
+        .chain(receiver)
+        .any(|input| copied_binding(&input).is_some_and(|given| given == bound))
+}
+
+/// The name `x` in `x`, `&x`, `&mut x`, `x.clone()`, `x.to_owned()`, `x.to_path_buf()`, `x.into()`.
+fn copied_binding(expr: &ast::Expr) -> Option<String> {
+    let mut expr = peel(expr.clone());
+    loop {
+        if let ast::Expr::RefExpr(reference) = &expr {
+            expr = reference.expr()?;
+        } else if let ast::Expr::MethodCallExpr(copy) = &expr
+            && copy
+                .name_ref()
+                .is_some_and(|n| matches!(n.text(), "clone" | "to_owned" | "to_path_buf" | "into"))
+            && copy
+                .arg_list()
+                .is_some_and(|list| list.args().next().is_none())
+        {
+            expr = copy.receiver()?;
+        } else {
+            break;
+        }
+    }
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    Some(path.path()?.as_single_name_ref()?.text().to_owned())
 }
 
 /// Whether the closure of an `unwrap_or_else`/`map_or_else` hands its error parameter to a log

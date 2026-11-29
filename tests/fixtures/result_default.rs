@@ -30,6 +30,14 @@ async fn awaited(tx: Sender, handle: Handle) {
     let flushed = tx.flush().await.unwrap_or_default(); //~ result-to-default
 }
 
+fn identity_is_not_a_default(p: PathBuf, path: PathBuf, other: PathBuf) {
+    let a = fs::canonicalize(&p).unwrap_or(p);
+    let a2 = fs::canonicalize(&p).unwrap_or(p.clone());
+    let b = fs::canonicalize(&p).unwrap_or(other); //~ result-to-default
+    let c = fs::canonicalize(&p).unwrap_or(p.join("x")); //~ result-to-default
+    let d = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf());
+}
+
 fn logged(path: &Path) {
     let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() }); //~ result-to-default
     let b = fs::read(path).map_or_else(|err| { eprintln!("{}", err); 0 }, |bytes| bytes.len()); //~ result-to-default
