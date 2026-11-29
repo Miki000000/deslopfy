@@ -52,8 +52,8 @@ There is no `warn` level: a finding fails the run. Adopt in existing code with t
 | `unanalyzable-macro` | core | a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler` |
 | `unresolved-glob` | core | a glob import of a std module the linter cannot resolve; import the names you use |
 | `drop-call-result` | default | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
-| `result-to-default` | core | `.ok()`/`.unwrap_or_default()` on a fallible call in production code; handle the error |
-| `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it |
+| `result-to-default` | core | `.unwrap_or*`/`.map_or*` (also after `.ok()`) turning a fallible call into a default in production code; handle the error |
+| `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`, or `.ok()` keeping an `Option`); log it, propagate it or justify it |
 | `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
 | `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |
 | `tautological-assert` | core | an assert comparing a value with itself; compare with an independent value |

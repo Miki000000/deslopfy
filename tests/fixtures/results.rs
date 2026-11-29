@@ -16,6 +16,8 @@ fn local_fail(a: u8) -> io::Result<()> { Ok(()) }
 
 async fn dropped_calls(tx: Sender, handle: Handle) {
     drop(tx.send(1)); //~ drop-call-result
+    remove_file(path).ok(); //~ drop-call-result
+    tx.send(1).ok(); //~ drop-call-result
     drop(handle.send(1)); //~ drop-call-result
     drop(events.send(event)); //~ drop-call-result
     drop(tx.send(1).await); //~ drop-call-result
@@ -105,4 +107,56 @@ async fn quiet(tx: Sender) -> color_eyre::Result<()> {
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+//@ file: src/ok_to_none.rs
+use std::fs;
+use std::fs::File;
+
+struct Handle;
+
+impl Handle {
+    fn save(&self, path: u8) -> Result<(), Failure> { Ok(()) }
+}
+
+fn local_fail(a: u8) -> io::Result<()> { Ok(()) }
+
+async fn ok_cases(path: &Path, tx: Sender, handle: Handle) {
+    let text = fs::read_to_string(path).ok(); //~ swallowed-error
+    let file = File::open(path).ok(); //~ swallowed-error
+    let made = File::create(path).ok(); //~ swallowed-error
+    let chained = fs::read_to_string(path).and_then(|text| parse(text)).ok(); //~ swallowed-error
+    let sent = tx.send(1).await.ok(); //~ swallowed-error
+    let saved = handle.save(1).ok(); //~ swallowed-error
+    let local = local_fail(1).ok(); //~ swallowed-error
+    let multi = handle
+        .save(1)
+        .ok(); //~ swallowed-error
+    let tokio_file = tokio::fs::read(path).await.ok(); //~ swallowed-error
+    let thread = std::thread::Builder::new().name("x".into()).spawn(work).ok(); //~ swallowed-error
+    let propagated = fs::read(path).ok()?; //~ swallowed-error
+    let alt = fs::read(path).ok().or_else(|| backup()); //~ swallowed-error
+    let mapped = fs::read(path).map_err(|e| e.kind()).ok(); //~ swallowed-error
+    let kept = fs::read(path).map(|bytes| bytes.len()).ok(); //~ swallowed-error
+    if let Some(bytes) = fs::read(path).ok() { //~ swallowed-error
+        use_it(bytes);
+    }
+    self.station = fs::read(path).ok(); //~ swallowed-error
+}
+
+fn ok_clean(path: &Path, text: &str) {
+    let number = text.parse::<u8>().ok();
+    let chosen = fs::read(path).ok().unwrap_or(fallback);
+    let sized = fs::read(path).ok().map_or(0, |bytes| bytes.len());
+    let dir = fs::read(path).ok().unwrap_or_default();
+}
+
+#[test]
+fn ok_in_test() {
+    let text = std::fs::read_to_string("x").ok();
+}
+
+//@ file: benches/ok.rs
+fn bench(path: &Path) {
+    let text = std::fs::read_to_string(path).ok();
 }

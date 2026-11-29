@@ -16,33 +16,25 @@ fn local_value(a: u8) -> u8 { a }
 fn local_option(a: u8) -> Option<u8> { None }
 
 fn std_calls(path: &Path) {
-    let text = fs::read_to_string(path).ok(); //~ result-to-default
     let bytes = std::fs::read(path).unwrap_or_default(); //~ result-to-default
     let meta = fs::metadata(path).unwrap_or(fallback); //~ result-to-default
     let dir = fs::read_dir(path).unwrap_or_else(|_| empty()); //~ result-to-default
-    let file = File::open(path).ok(); //~ result-to-default
-    let made = File::create(path).ok(); //~ result-to-default
 }
 
 fn passthrough(path: &Path) {
     let name = fs::read_to_string(path).map(|text| text.trim().to_owned()).unwrap_or_default(); //~ result-to-default
-    let mapped = fs::read(path).map_err(|e| e.kind()).ok(); //~ result-to-default
-    let chained = fs::read_to_string(path).and_then(|text| parse(text)).ok(); //~ result-to-default
+    let mapped = fs::read(path).map_err(|e| e.kind()).unwrap_or_default(); //~ result-to-default
 }
 
 async fn awaited(tx: Sender, handle: Handle) {
-    let sent = tx.send(1).await.ok(); //~ result-to-default
     let flushed = tx.flush().await.unwrap_or_default(); //~ result-to-default
-    let saved = handle.save(1).ok(); //~ result-to-default
-    let local = local_fail(1).ok(); //~ result-to-default
-    let multi = handle
-        .save(1)
-        .ok(); //~ result-to-default
-    let tokio_file = tokio::fs::read(path).await.ok(); //~ result-to-default
 }
 
 fn builders() {
-    let thread = std::thread::Builder::new().name("x".into()).spawn(work).ok(); //~ result-to-default
+    let defaulted = fs::read(path).ok().unwrap_or(fallback); //~ result-to-default
+    let counted = fs::read(path).map_or(0, |bytes| bytes.len()); //~ result-to-default
+    let lazily = fs::read(path).map_or_else(|_| 0, |bytes| bytes.len()); //~ result-to-default
+    let viaok = fs::read(path).ok().map_or(0, |bytes| bytes.len()); //~ result-to-default
     let client = reqwest::Client::builder().timeout(limit).build().unwrap_or_default(); //~ result-to-default
     let other = reqwest::ClientBuilder::new().build().unwrap_or_default(); //~ result-to-default
 }
@@ -83,7 +75,24 @@ fn reads_in_a_test() {
     let text = std::fs::read_to_string("x").ok();
 }
 
+fn exits(path: &Path) {
+    let a = fs::read(path).unwrap_or_else(|e| process::exit(2)); //~ result-to-default
+}
+
 //@ file: src/clean.rs
+use std::process;
+
+fn fail(e: Failure) -> ! { process::exit(1) }
+fn report(e: Failure) -> ! { process::exit(2) }
+
+fn diverging_fallbacks(path: &Path) {
+    fs::remove_dir_all(path).ok();
+    let a = fs::read(path).unwrap_or_else(|e| fail(e));
+    let b = fs::read(path).unwrap_or_else(|e| { eprintln!("{e}"); process::exit(1) });
+    let c = fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+    let d = fs::read(path).unwrap_or_else(|e| unreachable!());
+    let e = fs::read(path).unwrap_or_else(|e| std::process::exit(2));
+}
 fn quiet(path: &Path) -> std::io::Result<String> {
     let text = std::fs::read_to_string(path)?;
     match std::fs::read(path) {
@@ -91,4 +100,14 @@ fn quiet(path: &Path) -> std::io::Result<String> {
         Err(error) => return Err(error),
     }
     Ok(text)
+}
+
+//@ file: benches/read.rs
+fn bench(path: &Path) {
+    let data = std::fs::read(path).unwrap_or_default();
+}
+
+//@ file: build.rs
+fn main() {
+    let text = std::fs::read_to_string("x").unwrap_or_default();
 }

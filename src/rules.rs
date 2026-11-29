@@ -228,14 +228,14 @@ pub const RULES: [RuleInfo; 36] = [
     rule(
         "swallowed-error",
         Tier::Default,
-        "an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it",
+        "an error discarded without a log (`Err(_) => {}`, or `.ok()` keeping an `Option`); log it, propagate it or justify it",
         "a discarded error leaves no trace when the code misbehaves",
         "log it, propagate it or justify it",
     ),
     rule(
         "result-to-default",
         Tier::Core,
-        "`.ok()`/`.unwrap_or_default()` on a fallible call in production code; handle the error",
+        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) turning a fallible call into a default in production code; handle the error",
         "turning a failure into a default makes it look like a valid value",
         "handle the error",
     ),

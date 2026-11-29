@@ -130,6 +130,8 @@ pub struct CrateFacts {
     pub(crate) fn_names: BTreeMap<String, usize>,
     /// Functions named as a value (passed, stored, returned) rather than called.
     pub(crate) value_names: BTreeSet<String>,
+    /// Names of functions and methods declared `-> !`, which never hand control back.
+    pub(crate) diverging_fns: BTreeSet<String>,
     pub(crate) modules: BTreeSet<String>,
     pub(crate) types: BTreeSet<String>,
     /// `(struct, field)` to the crate type the field holds, looking through `&`/`Arc`/`Rc`/`Box`.
@@ -492,7 +494,19 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
             .constructors
             .extend([((owner, fn_name.clone()), wrapped)]);
     }
+    record_divergence(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
+}
+
+/// Notes a function declared `-> !`, so a closure calling it is known never to return.
+fn record_divergence(facts: &mut CrateFacts, function: &ast::Fn, name: &str) {
+    let never = matches!(
+        function.ret_type().and_then(|returned| returned.ty()),
+        Some(ast::Type::NeverType(_))
+    );
+    if never {
+        facts.diverging_fns.extend([name.to_owned()]);
+    }
 }
 
 /// `Some(false)` for `Self` or the owner itself, `Some(true)` for `Result<Self..>`/`Option<Self>`.

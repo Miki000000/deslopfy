@@ -12,9 +12,15 @@ const DROP_RULE: &str = "drop-call-result";
 const SWALLOW_RULE: &str = "swallowed-error";
 const DEFAULT_RULE: &str = "result-to-default";
 /// Methods that turn a `Result` into a plain value, dropping the error on the way.
-const DEFAULTING: [&str; 4] = ["ok", "unwrap_or_default", "unwrap_or", "unwrap_or_else"];
+const DEFAULTING: [&str; 5] = [
+    "unwrap_or_default",
+    "unwrap_or",
+    "unwrap_or_else",
+    "map_or",
+    "map_or_else",
+];
 /// Methods that reshape a `Result` and keep it one, so the call before them is still the source.
-const PASSTHROUGH: [&str; 5] = ["map", "map_err", "and_then", "inspect", "inspect_err"];
+const PASSTHROUGH: [&str; 6] = ["map", "map_err", "and_then", "inspect", "inspect_err", "ok"];
 /// Std-library prefixes whose functions all return `io::Result`.
 const IO_MODULES: [&[&str]; 3] = [&["std", "fs"], &["std", "io"], &["tokio", "fs"]];
 /// Builders whose chain ends in a `Result`: `spawn` and `build`.
@@ -57,12 +63,30 @@ const INFALLIBLE: [&str; 12] = [
     "unwrap_or_default",
 ];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
+pub fn check(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    file: &FileFacts<'_>,
+    path: &str,
+) {
     swallowed_errors(cx, root);
     if let Some(facts) = file.facts {
         dropped_results(cx, root, uses, facts);
-        results_to_default(cx, root, uses, facts);
+        if !is_bench_or_build_script(path) {
+            results_to_default(cx, root, uses, facts);
+            error_to_none(cx, root, uses, facts);
+        }
     }
+}
+
+/// Benchmarks and build scripts are not the shipped program: a failed read there stops a
+/// build or skews a number, it does not corrupt a running service.
+fn is_bench_or_build_script(path: &str) -> bool {
+    path.starts_with("benches/")
+        || path.contains("/benches/")
+        || path == "build.rs"
+        || path.ends_with("/build.rs")
 }
 
 fn start(node: &SyntaxNode) -> usize {
@@ -103,6 +127,7 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
             );
         }
     }
+    dropped_ok_statements(cx, root, uses, facts);
     for binding in root.descendants().filter_map(ast::LetStmt::cast) {
         let pat = binding.pat();
         let underscored = if let Some(ast::Pat::IdentPat(ident)) = &pat {
@@ -120,6 +145,30 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
                 start(binding.syntax()),
                 DROP_RULE,
                 format!("`let _ = ..` throws away the `Result` of `{name}`; propagate it with `?`, log it, or branch on `.is_err()`"),
+            );
+        }
+    }
+}
+
+fn dropped_ok_statements(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: &CrateFacts,
+) {
+    for stmt in root.descendants().filter_map(ast::ExprStmt::cast) {
+        let Some(ast::Expr::MethodCallExpr(call)) = stmt.expr().map(peel) else {
+            continue;
+        };
+        if call.name_ref().is_some_and(|name| name.text() == "ok")
+            && let Some(source) = call
+                .receiver()
+                .and_then(|receiver| fallible_source(&receiver, uses, facts))
+        {
+            cx.at(
+                start(call.syntax()),
+                DROP_RULE,
+                format!("`.ok();` throws away the `Result` of `{source}` with its error; propagate it with `?`, log it, or branch on `.is_err()`"),
             );
         }
     }
@@ -253,7 +302,38 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
             .syntax()
             .parent()
             .is_some_and(|parent| parent.kind() == ra_ap_syntax::SyntaxKind::TRY_EXPR);
-        if !DEFAULTING.contains(&method.text()) || propagated || cx.in_test(call.syntax()) {
+        if !DEFAULTING.contains(&method.text())
+            || propagated
+            || is_statement(&call)
+            || cx.in_test(call.syntax())
+        {
+            continue;
+        }
+        if method.text() == "unwrap_or_else" && diverges(&call, uses, facts) {
+            continue;
+        }
+        let Some(source) = call
+            .receiver()
+            .and_then(|receiver| fallible_source(&receiver, uses, facts))
+        else {
+            continue;
+        };
+        let msg = format!(
+            "`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"
+        );
+        cx.at(start(method.syntax()), DEFAULT_RULE, msg);
+    }
+}
+
+/// `.ok()` that keeps the `Option`: the error becomes `None` and its cause is gone. When the
+/// `Option` is turned into a default at once, `result-to-default` owns the finding.
+fn error_to_none(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &CrateFacts) {
+    for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
+        if call.name_ref().is_none_or(|name| name.text() != "ok")
+            || is_statement(&call)
+            || feeds_default(&call)
+            || cx.in_test(call.syntax())
+        {
             continue;
         }
         let Some(source) = call
@@ -263,11 +343,83 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
             continue;
         };
         cx.at(
-            start(method.syntax()),
-            DEFAULT_RULE,
-            format!("`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"),
+            call.name_ref().map_or_else(|| start(call.syntax()), |name| start(name.syntax())),
+            SWALLOW_RULE,
+            format!("`{source}` turns its error into `None`, so the cause (not found, permission, corrupt data) is lost; propagate with `?`, match the expected error and log or return the rest, or justify it in a `lint-allow`"),
         );
     }
+}
+
+/// Whether the method called on `call`'s value is one of the defaulting ones.
+fn feeds_default(call: &ast::MethodCallExpr) -> bool {
+    call.syntax()
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .and_then(|outer| outer.name_ref())
+        .is_some_and(|name| DEFAULTING.contains(&name.text()))
+}
+
+/// A call whose value is thrown away at once; `drop-call-result` owns that case.
+fn is_statement(call: &ast::MethodCallExpr) -> bool {
+    call.syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == ra_ap_syntax::SyntaxKind::EXPR_STMT)
+}
+
+/// Whether the closure given to `unwrap_or_else` never returns: the fallback ends the program
+/// or panics, so no default is ever produced.
+fn diverges(call: &ast::MethodCallExpr, uses: &Uses, facts: &CrateFacts) -> bool {
+    let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list().and_then(|args| args.args().next())
+    else {
+        return false;
+    };
+    let last = match closure.body() {
+        Some(ast::Expr::BlockExpr(block)) => block.stmt_list().and_then(|list| {
+            list.tail_expr().or_else(|| {
+                list.statements().last().and_then(|stmt| match stmt {
+                    ast::Stmt::ExprStmt(expr) => expr.expr(),
+                    ast::Stmt::Item(_) | ast::Stmt::LetStmt(_) => None,
+                })
+            })
+        }),
+        other => other,
+    };
+    match last {
+        Some(ast::Expr::MacroExpr(mac)) => mac
+            .macro_call()
+            .and_then(|mac| mac.path())
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| {
+                matches!(
+                    name.text(),
+                    "panic" | "unreachable" | "todo" | "unimplemented"
+                )
+            }),
+        Some(ast::Expr::CallExpr(invoked)) => {
+            let Some(ast::Expr::PathExpr(callee)) = invoked.expr() else {
+                return false;
+            };
+            let Some(path) = callee.path() else {
+                return false;
+            };
+            let exits = uses
+                .resolve(&path)
+                .is_some_and(|full| full_refs(&full) == ["std", "process", "exit"]);
+            exits
+                || segments(&path)
+                    .and_then(|mut all| all.pop())
+                    .is_some_and(|name| diverging(facts, &name))
+        }
+        Some(ast::Expr::MethodCallExpr(method)) => method
+            .name_ref()
+            .is_some_and(|name| diverging(facts, name.text())),
+        _ => false,
+    }
+}
+
+/// A crate function declared `-> !`, trusted only when no other function shares its name.
+fn diverging(facts: &CrateFacts, name: &str) -> bool {
+    facts.diverging_fns.contains(name) && facts.fn_names.get(name) == Some(&1)
 }
 
 /// The name of the call that yields the `Result` a `.ok()`-like method is applied to.
