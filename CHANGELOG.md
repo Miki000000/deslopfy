@@ -16,7 +16,7 @@
 
 ### Fixed
 - `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it (`lint-allow(placeholder-literal)` is not deferred work).
-- `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `panic!`, a `-> !` function).
+- `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `process::abort`, `panic!`, a `-> !` function).
 - `result-to-default` and the `.ok()` check skip `benches/` and `build.rs` outside `src/` (`src/build.rs` and `src/cmd/build.rs` are still linted).
 - `result-to-default` has a second message when the closure logs its error, since the value is still made up but the failure leaves a trace.
 - `drop-call-result` spares an `unwrap_or_else` statement that exits, panics or logs.
@@ -25,7 +25,6 @@
 - `swallowed-error` skips lookups on a Bevy `Query` parameter (`single`, `get`, `get_mut`, `get_many`, ..), not on a `Query` of another crate such as sqlx.
 - `blocking-in-async` and `blocking-transitive` skip an async entry point (`main.rs`, `src/bin/`, or `#[tokio::main]`-style) before its first `.await`, `select!`/`join!` or spawn; loops that spawn or await, closures and `async` blocks are not startup.
 - `test-without-assertion` follows a crate helper that can itself fail, by owner (`Type::new`) and through other helpers; a call to a function that cannot fail still leaves the test empty.
-- `diverges` also counts `process::abort` as a closure that never returns.
 
 ## 0.2.0
 
