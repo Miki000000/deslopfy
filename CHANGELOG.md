@@ -7,6 +7,7 @@
 - `result-to-default` keeps only real defaults (`unwrap_or*`, `map_or*`, also after `.ok()`). An `.ok()` that keeps the `Option` is now reported by `swallowed-error`, and `x.ok();` as a statement by `drop-call-result`; move any `lint-allow(result-to-default)` on those lines to the new rule.
 
 ### Added
+- `placeholder-literal` (opt-in): a string of placeholder text (`your-api-key-here`, `changeme`, `lorem ipsum`) or one that is only a reserved `example.com`/`.org`/`.net` URL; tests, `examples/`, docs and clap `help`/`about` are exempt.
 - `chat-residue` (opt-in): a comment that is the chat assistant talking (`here's the updated`, `let me`, `i've added`); whole phrases at the start of a comment line, a narrower list in docs. `[options.chat-residue] extra-phrases` adds phrases of your language (compared with Unicode lowercasing).
 - Fixture harness: `//~ rule: some words` requires the finding's message to contain the text, so a rule that words its message by case can be tested per case (a line without `:` still checks only the rule).
 - `partial-cmp-unwrap` (opt-in): `partial_cmp(..)` with `unwrap`/`expect` or a constant fallback inside a `sort_by`, `max_by`-style comparator; use `total_cmp` or `cmp`.

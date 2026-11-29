@@ -132,7 +132,8 @@ const fn is_comment(kind: SyntaxKind) -> bool {
 }
 
 fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
-    let raw = tok.text().to_ascii_lowercase();
+    let spoken = super::split_allow(tok.text()).map_or_else(|| tok.text(), |(_, reason)| reason);
+    let raw = spoken.to_ascii_lowercase();
     let text = words(&raw);
     let is_doc = tok.kind() != SyntaxKind::COMMENT;
     let temporary = text.windows(2).any(|pair| match pair {

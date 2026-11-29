@@ -31,9 +31,16 @@ const MASKING_TYPES: [&str; 3] = ["SecretString", "SecretBox", "Secret"];
 
 const FORMAT_MACROS: [&str; 4] = ["format", "format_args", "write", "writeln"];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[String]) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[String], path: &str) {
     secrets_in_debug(cx, root, extra_words);
     sql_in_format(cx, root);
+    if !is_example(path) {
+        placeholder_literals(cx, root);
+    }
+}
+
+fn is_example(path: &str) -> bool {
+    path.starts_with("examples/") || path.contains("/examples/")
 }
 
 fn start(node: &SyntaxNode) -> usize {
@@ -212,4 +219,142 @@ fn interpolates_value(text: &str, args: &[ast::Expr]) -> bool {
         || inline_names(text)
             .iter()
             .any(|name| !is_const_name(name) && !bound(name))
+}
+
+const PLACEHOLDER_RULE: &str = "placeholder-literal";
+/// Attribute keys of `#[arg(..)]`/`#[command(..)]` whose value is help text, where a sentence
+/// that mentions `example.com` is documentation, not a value the program uses.
+const HELP_KEYS: [&str; 4] = ["help", "long_help", "about", "long_about"];
+const SEPARATORS: [char; 3] = ['_', '-', ' '];
+
+fn placeholder_literals(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::STRING)
+    {
+        let offset: usize = tok.text_range().start().into();
+        let text = string_value(tok.text());
+        if cx.in_test_at(root, offset) || in_help_or_doc_attr(&tok) {
+            continue;
+        }
+        if is_placeholder_text(&text) {
+            cx.at(
+                offset,
+                PLACEHOLDER_RULE,
+                format!("`{text}` is placeholder text left in the code, so the program ships a value nobody filled in; read the real value from config or an environment variable, or delete the code that needs it"),
+            );
+        } else if is_reserved_host_url(&text) {
+            cx.at(
+                offset,
+                PLACEHOLDER_RULE,
+                format!("`{text}` points at a reserved example host, so the program talks to a stand-in nobody replaced; read the real URL from config or an environment variable"),
+            );
+        }
+    }
+}
+
+/// The text between the quotes of a string or raw string token.
+fn string_value(token: &str) -> String {
+    let open = token.find('"').map_or(0, |at| at + 1);
+    let close = token.rfind('"').unwrap_or(token.len());
+    token
+        .get(open..close.max(open))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Inside `#[doc = ".."]`, or the help text of a clap `#[arg]`/`#[command]`.
+fn in_help_or_doc_attr(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let Some(attr) = tok.parent_ancestors().find_map(ast::Attr::cast) else {
+        return false;
+    };
+    let path = attrs::path_of(&attr);
+    if path == ["doc"] {
+        return true;
+    }
+    if !path
+        .last()
+        .is_some_and(|last| last == "arg" || last == "command")
+    {
+        return false;
+    }
+    let mut before = tok.prev_token();
+    while let Some(previous) = &before {
+        if previous.kind() == SyntaxKind::WHITESPACE || previous.text() == "=" {
+            before = previous.prev_token();
+        } else {
+            break;
+        }
+    }
+    before.is_some_and(|key| HELP_KEYS.contains(&key.text()))
+}
+
+/// Phrases that mean "fill this in" wherever they appear in a string. Each is spelled out here
+/// because that is what the rule looks for.
+const PLACEHOLDER_PHRASES: [&str; 6] = [
+    "changeme", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "change-me", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "lorem ipsum", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "replace me", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "replace this", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    "replace with your", // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+];
+/// Hosts RFC 2606 reserves for documentation.
+const RESERVED_HOSTS: [&str; 3] = [
+    "example.com", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
+    "example.org", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
+    "example.net", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
+];
+const YOUR: &str = "your";
+const HERE_ENDINGS: [&str; 3] = ["_here", "-here", " here"];
+
+fn is_placeholder_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let after_your = |start: &str| -> Vec<String> {
+        lower
+            .match_indices(start)
+            .filter_map(|(at, found)| lower.get(at + found.len()..))
+            .filter(|rest| rest.starts_with(SEPARATORS))
+            .map(str::to_owned)
+            .collect()
+    };
+    let your_here = after_your(YOUR)
+        .iter()
+        .any(|rest| HERE_ENDINGS.iter().any(|ending| rest.contains(ending)));
+    let angle = !after_your("<your").is_empty();
+    let insert_here = lower
+        .split_once("insert ")
+        .is_some_and(|(_, rest)| rest.contains(" here"));
+    your_here
+        || angle
+        || insert_here
+        || PLACEHOLDER_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+}
+
+/// A string that is nothing but a URL or `host[:port]` on `example.com`, `.org` or `.net`
+/// (or a subdomain), which RFC 2606 reserves for documentation.
+fn is_reserved_host_url(text: &str) -> bool {
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return false;
+    }
+    let (rest, has_scheme) = text
+        .split_once("://")
+        .map_or((text, false), |(_, rest)| (rest, true));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if !has_scheme && authority != rest {
+        return false;
+    }
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    RESERVED_HOSTS
+        .iter()
+        .any(|reserved| host == *reserved || host.ends_with(&format!(".{reserved}")))
 }

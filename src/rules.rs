@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 37] = [
+pub const RULES: [RuleInfo; 38] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -375,4 +375,11 @@ pub const RULES: [RuleInfo; 37] = [
         "delete the comment",
     )
     .on_comment(),
+    rule(
+        "placeholder-literal",
+        Tier::OptIn,
+        "a string that is left-over placeholder text or only a reserved example-host URL; use the real value or read it from config",
+        "a placeholder that reaches production means the value was never filled in, and the program quietly uses a stand-in",
+        "read the real value from config or an environment variable, or delete the code path that needs it",
+    ),
 ];
