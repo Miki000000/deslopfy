@@ -11,6 +11,7 @@ const TEXT: &str = "Lorem ipsum dolor"; //~ placeholder-literal
 const URL: &str = "https://example.com"; //~ placeholder-literal: reserved example host
 const API: &str = "https://api.example.org/v1?x=1"; //~ placeholder-literal: reserved example host
 const BARE: &str = "example.net:8080"; //~ placeholder-literal: reserved example host
+const USER: &str = "https://user@example.com/x"; //~ placeholder-literal: reserved example host
 
 fn build(id: u32) -> String {
     format!("https://example.com/api/{id}") //~ placeholder-literal: reserved example host
@@ -30,6 +31,7 @@ struct Args {
 struct Cli;
 
 //@ file: src/clean.rs
+const MAIL: &str = "alice@example.com";
 const A: &str = "TODO";
 const B: &str = "xxx";
 const C: &str = "foo";

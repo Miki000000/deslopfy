@@ -344,7 +344,7 @@ fn is_reserved_host_url(text: &str) -> bool {
         .split_once("://")
         .map_or((text, false), |(_, rest)| (rest, true));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if !has_scheme && authority != rest {
+    if !has_scheme && (authority != rest || authority.contains('@')) {
         return false;
     }
     let host = authority
