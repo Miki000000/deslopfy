@@ -363,8 +363,8 @@ pub const RULES: [RuleInfo; 37] = [
     rule(
         "partial-cmp-unwrap",
         Tier::OptIn,
-        "`partial_cmp(..).unwrap()` in a sort or search comparator; use `total_cmp` for floats or `cmp` for `Ord`",
-        "the comparator panics on NaN, and since Rust 1.81 a non-total order can make the sort itself panic",
+        "`partial_cmp(..)` with `unwrap` or a constant fallback in a sort, search or max/min comparator; use `total_cmp` or `cmp`",
+        "unwrapping panics on NaN and a constant fallback is not a total order, so a sort may panic or misorder and a search or max may be arbitrary",
         "use `total_cmp` for floats (NaN goes to the ends and -0.0 < 0.0) or `cmp` if the type is `Ord`",
     ),
     rule(
