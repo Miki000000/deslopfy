@@ -119,7 +119,13 @@ struct Walk<'w> {
     map: &'w dyn Fn(usize) -> usize,
 }
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
+pub fn check(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    file: &FileFacts<'_>,
+    path: &str,
+) {
     let walk = Walk {
         uses,
         origin: &file.origin,
@@ -129,7 +135,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
     };
     let mut found = Found::default();
     async_bodies(root, None, &walk, &mut found);
-    let startup = startup_zones(root);
+    let startup = startup_zones(root, path);
     let sites: Vec<Site> = found
         .sites
         .into_iter()
@@ -188,43 +194,90 @@ const STARTUP_ENDERS: [&str; 6] = [
     "run",
     "bind",
 ];
+/// Macros that wait on futures without a visible `.await`.
+const AWAITING_MACROS: [&str; 4] = ["select", "select_biased", "join", "try_join"];
+/// Runtimes whose `#[..::main]` attribute makes a function the program's entry point.
+const MAIN_RUNTIMES: [&str; 4] = ["tokio", "actix_web", "actix_rt", "async_std"];
 
-/// The byte ranges of an async `main` (or `#[tokio::main]`/`#[actix_web::main]` fn) that run
-/// before its first `.await` or call that starts other work: nothing else is alive there, so
-/// blocking cannot stall anything. A spawn hidden in a library constructor is not seen.
-fn startup_zones(root: &SyntaxNode) -> Vec<std::ops::Range<usize>> {
+/// The part of an async entry point that runs before anything else is alive.
+struct Startup {
+    range: std::ops::Range<usize>,
+    /// Loops that also hold a task-starting call or await (later passes run beside the tasks
+    /// of earlier ones) and closures (they may be called after the cutoff).
+    repeated: Vec<std::ops::Range<usize>>,
+}
+
+/// The byte ranges of an async entry point that run before its first `.await` or call that
+/// starts other work. A spawn hidden in a library constructor is not seen.
+fn startup_zones(root: &SyntaxNode, path: &str) -> Vec<Startup> {
     root.descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|function| function.async_token().is_some() && is_main(function))
+        .filter(|function| function.async_token().is_some() && is_entry_point(function, path))
         .filter_map(|function| {
             let body = function.body()?;
-            let begin: usize = body.syntax().text_range().start().into();
-            let end: usize = body.syntax().text_range().end().into();
+            let range = node_range(body.syntax());
             let cutoff = body
                 .syntax()
                 .descendants()
                 .filter(ends_startup)
                 .map(|node| usize::from(node.text_range().start()))
                 .min()
-                .unwrap_or(end);
-            Some(begin..cutoff)
+                .unwrap_or(range.end);
+            let repeated = body
+                .syntax()
+                .descendants()
+                .filter(|node| {
+                    let kind = node.kind();
+                    let is_loop = [
+                        SyntaxKind::LOOP_EXPR,
+                        SyntaxKind::WHILE_EXPR,
+                        SyntaxKind::FOR_EXPR,
+                    ]
+                    .contains(&kind);
+                    kind == SyntaxKind::CLOSURE_EXPR
+                        || is_loop && node.descendants().any(|inner| ends_startup(&inner))
+                })
+                .map(|node| node_range(&node))
+                .collect();
+            Some(Startup {
+                range: range.start..cutoff,
+                repeated,
+            })
         })
         .collect()
 }
 
-fn is_main(function: &ast::Fn) -> bool {
-    let named = function.name().is_some_and(|name| name.text() == "main");
+fn node_range(node: &SyntaxNode) -> std::ops::Range<usize> {
+    node.text_range().start().into()..node.text_range().end().into()
+}
+
+/// A `#[tokio::main]`-style function, or the top-level `async fn main` of a crate or binary root.
+fn is_entry_point(function: &ast::Fn, path: &str) -> bool {
     let attributed = super::attrs::attrs_of(function.syntax()).any(|attr| {
-        super::attrs::path_of(&attr)
-            .last()
-            .is_some_and(|last| last == "main")
+        let segments = super::attrs::path_of(&attr);
+        matches!(segments.as_slice(), [runtime, last]
+            if last == "main" && MAIN_RUNTIMES.contains(&runtime.as_str()))
     });
-    named || attributed
+    let top_level = function
+        .syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
+    let named = function.name().is_some_and(|name| name.text() == "main");
+    let root_file =
+        !path.starts_with("src/") || path == "src/main.rs" || path.starts_with("src/bin/");
+    attributed || named && top_level && root_file
 }
 
 fn ends_startup(node: &SyntaxNode) -> bool {
     if node.kind() == SyntaxKind::AWAIT_EXPR {
         return true;
+    }
+    if let Some(mac) = ast::MacroCall::cast(node.clone()) {
+        let waits = mac
+            .path()
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| AWAITING_MACROS.contains(&name.text()));
+        return waits || node.text().to_string().contains(".await");
     }
     let name = if let Some(call) = ast::CallExpr::cast(node.clone()) {
         let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
@@ -239,8 +292,10 @@ fn ends_startup(node: &SyntaxNode) -> bool {
     name.is_some_and(|name| STARTUP_ENDERS.contains(&name.text()))
 }
 
-fn in_startup(zones: &[std::ops::Range<usize>], offset: usize) -> bool {
-    zones.iter().any(|zone| zone.contains(&offset))
+fn in_startup(zones: &[Startup], offset: usize) -> bool {
+    zones.iter().any(|zone| {
+        zone.range.contains(&offset) && !zone.repeated.iter().any(|span| span.contains(&offset))
+    })
 }
 
 /// What a sync function body blocks on and which crate functions it calls, for the call graph.

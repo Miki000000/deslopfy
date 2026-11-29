@@ -20,7 +20,7 @@ async fn main() {
     let second = std::fs::read("b"); //~ blocking-in-async
 }
 
-//@ file: src/spawning.rs
+//@ file: src/bin/spawning.rs
 async fn main() {
     let ready = std::fs::read("a");
     tokio::spawn(work());
@@ -29,4 +29,44 @@ async fn main() {
 
 async fn handler() {
     let inside = std::fs::read("c"); //~ blocking-in-async
+}
+
+//@ file: src/bin/looping.rs
+async fn main() {
+    let boot = std::fs::read("a");
+    loop {
+        let stream = listener.accept();
+        let blocked = std::fs::read("b"); //~ blocking-in-async
+        tokio::spawn(handle(stream));
+    }
+}
+
+//@ file: src/bin/selecting.rs
+async fn main() {
+    let boot = std::fs::read("a");
+    loop {
+        let pause = std::fs::read("b"); //~ blocking-in-async
+        select! {
+            _ = signal() => break,
+        }
+    }
+}
+
+//@ file: src/bin/joining.rs
+async fn main() {
+    let boot = std::fs::read("a");
+    tokio::join!(first(), second());
+    let after = std::fs::read("b"); //~ blocking-in-async
+}
+
+//@ file: src/bin/closures.rs
+async fn main() {
+    let reader = || std::fs::read("a"); //~ blocking-in-async
+    tokio::spawn(work());
+    reader();
+}
+
+//@ file: src/helpers.rs
+async fn main() {
+    let not_the_entry_point = std::fs::read("a"); //~ blocking-in-async
 }
