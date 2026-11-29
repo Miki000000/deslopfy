@@ -235,6 +235,7 @@ fn startup_zones(root: &SyntaxNode, path: &str) -> Vec<Startup> {
                     ]
                     .contains(&kind);
                     kind == SyntaxKind::CLOSURE_EXPR
+                        || is_async(node)
                         || is_loop && node.descendants().any(|inner| ends_startup(&inner))
                 })
                 .map(|node| node_range(&node))
@@ -263,8 +264,12 @@ fn is_entry_point(function: &ast::Fn, path: &str) -> bool {
         .parent()
         .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
     let named = function.name().is_some_and(|name| name.text() == "main");
-    let root_file =
-        !path.starts_with("src/") || path == "src/main.rs" || path.starts_with("src/bin/");
+    let under_src = path.starts_with("src/") || path.contains("/src/");
+    let root_file = !under_src
+        || path == "src/main.rs"
+        || path.ends_with("/src/main.rs")
+        || path.starts_with("src/bin/")
+        || path.contains("/src/bin/");
     attributed || named && top_level && root_file
 }
 

@@ -70,3 +70,21 @@ async fn main() {
 async fn main() {
     let not_the_entry_point = std::fs::read("a"); //~ blocking-in-async
 }
+
+//@ file: src/bin/blocks.rs
+async fn main() {
+    let deferred = async { std::fs::read("a") }; //~ blocking-in-async
+    other().await;
+    deferred.await;
+}
+
+//@ file: crates/app/src/server.rs
+async fn main() {
+    let not_a_root = std::fs::read("a"); //~ blocking-in-async
+}
+
+//@ file: crates/app/src/main.rs
+async fn main() {
+    let boot = std::fs::read("a");
+    tokio::spawn(work());
+}
