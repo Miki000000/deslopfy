@@ -29,7 +29,7 @@ const DEFAULT_LIKE: [&str; 9] = [
     "Default::default()",
 ];
 const CANNOT_FAIL_MSG: &str = "this can leave the test early or skip its assertions and still pass, so broken code goes unnoticed; use `let .. else { panic!(\"..\") }` or `.expect(\"..\")` (both allowed in tests) and assert in every branch";
-const ONE_TEST_TMP_MSG: &str = "a fixed name under the temp dir persists between runs, so a run that died leaves stale state behind and a /tmp shared between users fails with EACCES; use a directory unique per run (`tempfile`)";
+const ONE_TEST_TMP_MSG: &str = "a fixed name under the temp dir persists between runs, so a run that died leaves stale state behind, concurrent runs collide and a /tmp shared between users fails with EACCES; use a directory unique per run (`tempfile`)";
 const TMP_MSG: &str = "a fixed path under the temp dir is shared by every test and run, and `process::id()` is the same for all tests of one binary, so parallel tests race; use `tempfile`, or a directory named for this test plus `process::id()`, removed in a `Drop` guard";
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {

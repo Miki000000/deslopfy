@@ -100,6 +100,8 @@ fn swallowing(items: Vec<u8>) {
 fn collected(it: Vec<u8>, x: Thing) {
     let held: Vec<_> = it.iter().map(|v| x.ok()).collect();
     drop(held);
+    let nested: Vec<Result<u8, Failure>> = it.iter().map(|v| step(*v)).collect();
+    drop(nested);
     let plain = it.iter().map(|v| *v).collect::<Vec<u8>>();
     drop(plain);
     let failed: Result<Vec<u8>, Failure> = it.iter().map(|v| step(*v)).collect();
@@ -191,6 +193,7 @@ fn ok_clean(path: &Path, text: &str) {
     let chosen = fs::read(path).ok().unwrap_or(fallback);
     let sized = fs::read(path).ok().map_or(0, |bytes| bytes.len());
     let dir = fs::read(path).ok().unwrap_or_default();
+    let long = fs::read(path).ok().map(|bytes| bytes.len()).unwrap_or(0);
 }
 
 #[test]

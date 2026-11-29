@@ -97,6 +97,7 @@ fn diverging_fallbacks(path: &Path) {
     let c = fs::read(path).unwrap_or_else(|e| panic!("{e}"));
     let d = fs::read(path).unwrap_or_else(|e| unreachable!());
     let e = fs::read(path).unwrap_or_else(|e| std::process::exit(2));
+    let f = fs::read(path).unwrap_or_else(|e| std::process::abort());
 }
 fn quiet(path: &Path) -> std::io::Result<String> {
     let text = std::fs::read_to_string(path)?;

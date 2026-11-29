@@ -497,18 +497,22 @@ pub fn callee_of(node: &SyntaxNode) -> Option<(Option<String>, String)> {
 }
 
 fn record_test_literals(facts: &mut CrateFacts, file: &SourceRef<'_>, function: &ast::Fn) {
-    let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
     let Some(name) = function.name() else { return };
-    if !(in_tests_dir || super::attrs::in_test(function.syntax())) {
+    let parameterized = super::attrs::attrs_of(function.syntax()).any(|attr| {
+        super::attrs::path_of(&attr)
+            .last()
+            .is_some_and(|last| matches!(last.as_str(), "rstest" | "case" | "test_case"))
+    });
+    if !(super::test_rules::is_test_fn(function) || parameterized) {
         return;
     }
     let test = format!("{}::{}", file.path, name.text());
     for literal in string_tokens(function.syntax()) {
-        facts
-            .test_literals
-            .entry(literal)
-            .or_default()
-            .extend([test.clone()]);
+        let tests = facts.test_literals.entry(literal).or_default();
+        tests.extend([test.clone()]);
+        if parameterized {
+            tests.extend([format!("{test}#cases")]);
+        }
     }
 }
 

@@ -287,20 +287,22 @@ fn fallible_name(
 /// Whether a `collect()` is spelled to build a `Result`, by turbofish or by the type of the
 /// `let` it initializes; without either, nothing says it is one and `Vec<_>` is the usual target.
 fn collects_into_result(call: &ast::MethodCallExpr) -> bool {
-    let names_result = |node: &SyntaxNode| {
-        node.descendants()
-            .filter_map(ast::NameRef::cast)
-            .any(|segment| segment.text() == "Result")
+    let outer_is_result = |ty: &ast::Type| {
+        matches!(ty, ast::Type::PathType(path)
+            if path.path().and_then(|full| full.segment()?.name_ref()).is_some_and(|name| name.text() == "Result"))
     };
-    let turbofish = call
-        .generic_arg_list()
-        .is_some_and(|args| names_result(args.syntax()));
+    let turbofish = call.generic_arg_list().is_some_and(|args| {
+        args.generic_args()
+            .filter_map(|arg| ast::TypeArg::cast(arg.syntax().clone()))
+            .filter_map(|arg| arg.ty())
+            .any(|ty| outer_is_result(&ty))
+    });
     let annotated = call
         .syntax()
         .parent()
         .and_then(ast::LetStmt::cast)
         .and_then(|binding| binding.ty())
-        .is_some_and(|ty| names_result(ty.syntax()));
+        .is_some_and(|ty| outer_is_result(&ty));
     turbofish || annotated
 }
 
@@ -382,11 +384,29 @@ fn error_to_none(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &
 
 /// Whether the method called on `call`'s value is one of the defaulting ones.
 fn feeds_default(call: &ast::MethodCallExpr) -> bool {
-    call.syntax()
+    let mut current = call.clone();
+    while let Some(outer) = current
+        .syntax()
         .parent()
         .and_then(ast::MethodCallExpr::cast)
-        .and_then(|outer| outer.name_ref())
-        .is_some_and(|name| DEFAULTING.contains(&name.text()))
+        .filter(|outer| {
+            outer
+                .receiver()
+                .is_some_and(|inner| inner.syntax() == current.syntax())
+        })
+    {
+        let Some(name) = outer.name_ref() else {
+            return false;
+        };
+        if DEFAULTING.contains(&name.text()) {
+            return true;
+        }
+        if !PASSTHROUGH.contains(&name.text()) {
+            return false;
+        }
+        current = outer;
+    }
+    false
 }
 
 /// Whether the closure of an `unwrap_or_else`/`map_or_else` hands its error parameter to a log
@@ -470,9 +490,12 @@ fn diverges(call: &ast::MethodCallExpr, uses: &Uses, facts: &CrateFacts) -> bool
             let Some(path) = callee.path() else {
                 return false;
             };
-            let exits = uses
-                .resolve(&path)
-                .is_some_and(|full| full_refs(&full) == ["std", "process", "exit"]);
+            let exits = uses.resolve(&path).is_some_and(|full| {
+                matches!(
+                    full_refs(&full).as_slice(),
+                    ["std", "process", "exit" | "abort"]
+                )
+            });
             exits
                 || segments(&path)
                     .and_then(|mut all| all.pop())
