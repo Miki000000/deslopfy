@@ -389,4 +389,54 @@ mod tests {
             "extra word is a secret: {output}"
         );
     }
+
+    #[test]
+    fn the_baseline_ratchets_equal_passes_growth_fails_shrinking_asks_to_regenerate() {
+        let project = Project::new("ratchet", &[("src/lib.rs", SHORT_NAME)]);
+        let written = project.run(&["baseline"]);
+        assert_eq!(
+            written.status.code(),
+            Some(0),
+            "baseline exits 0: {}",
+            stderr(&written)
+        );
+        assert_eq!(
+            project.run(&[]).status.code(),
+            Some(0),
+            "equal to the baseline passes"
+        );
+        project.write(
+            "src/lib.rs",
+            "pub fn first() {\n    // TODO: finish it\n    // TODO: and this\n}\n",
+        );
+        let grown = project.run(&[]);
+        assert_eq!(grown.status.code(), Some(1), "growth fails");
+        assert!(
+            stdout(&grown).contains("[todo-marker]"),
+            "reports the findings: {}",
+            stdout(&grown)
+        );
+        project.write("src/lib.rs", "pub fn first() {}\n");
+        let shrunk = project.run(&[]);
+        assert_eq!(
+            shrunk.status.code(),
+            Some(1),
+            "shrinking fails until regenerated"
+        );
+        assert!(
+            stdout(&shrunk).contains("cargo deslopfy baseline"),
+            "asks to regenerate: {}",
+            stdout(&shrunk)
+        );
+        assert_eq!(
+            project.run(&["baseline"]).status.code(),
+            Some(0),
+            "regenerates"
+        );
+        assert_eq!(
+            project.run(&[]).status.code(),
+            Some(0),
+            "clean after regenerating"
+        );
+    }
 }

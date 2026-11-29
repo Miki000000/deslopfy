@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::baseline;
 use crate::check::{Check, SourceFile};
 use crate::config::Config;
 use crate::error::Error;
@@ -15,13 +16,13 @@ use crate::workspace::{self, File};
 const EXIT_FINDINGS: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
-const USAGE: &str =
-    "usage: cargo deslopfy [lint] | cargo deslopfy measure <rule> | cargo deslopfy rules";
+const USAGE: &str = "usage: cargo deslopfy [lint] | cargo deslopfy measure <rule> | cargo deslopfy rules | cargo deslopfy baseline";
 
 enum Command {
     Lint,
     Measure(String),
     Rules,
+    Baseline,
     Help,
 }
 
@@ -55,6 +56,7 @@ fn parse_args(args: &[String]) -> Result<Command, Error> {
         [] | ["lint"] => Ok(Command::Lint),
         ["measure", rule] => Ok(Command::Measure((*rule).to_owned())),
         ["rules"] => Ok(Command::Rules),
+        ["baseline"] => Ok(Command::Baseline),
         ["help" | "--help" | "-h"] => Ok(Command::Help),
         _ => Err(Error::Setup(USAGE.to_owned())),
     }
@@ -100,7 +102,11 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
     let found = diagnostics(&files, &config, &rules, checks);
     match command {
         Command::Measure(rule) => measure(&files, &found, &rules, &rule),
-        Command::Lint | Command::Rules | Command::Help => report(&found, files.len()),
+        Command::Baseline => write_baseline(&workspace.root, &found),
+        Command::Lint | Command::Rules | Command::Help => {
+            let kept = baseline::apply(found, &baseline::load(&workspace.root)?);
+            report(&kept.reported, &kept.shrunk, files.len())
+        }
     }
 }
 
@@ -130,7 +136,11 @@ fn diagnostics(
         .collect()
 }
 
-fn report(found: &[(String, Diag)], file_count: usize) -> Outcome {
+fn report(
+    found: &[(String, Diag)],
+    shrunk: &[(String, String, usize, usize)],
+    file_count: usize,
+) -> Outcome {
     let mut out = std::io::stdout().lock();
     for (path, diag) in found {
         writeln!(
@@ -139,16 +149,35 @@ fn report(found: &[(String, Diag)], file_count: usize) -> Outcome {
             diag.line, diag.column, diag.rule, diag.msg
         )?;
     }
+    for (path, rule, was, now) in shrunk {
+        writeln!(
+            out,
+            "{path}: [{rule}] fell from {was} to {now} finding(s), so the baseline is stale and would let it grow back; run `cargo deslopfy baseline` to shrink it"
+        )?;
+    }
     writeln!(
         out,
         "deslopfy: {} violation(s) in {file_count} file(s)",
-        found.len()
+        found.len() + shrunk.len()
     )?;
-    Ok(if found.is_empty() {
+    Ok(if found.is_empty() && shrunk.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_FINDINGS)
     })
+}
+
+fn write_baseline(root: &Path, found: &[(String, Diag)]) -> Outcome {
+    let counts = baseline::count(found);
+    baseline::write(root, &counts)?;
+    let total: usize = counts.values().flat_map(BTreeMap::values).sum();
+    writeln!(
+        std::io::stdout(),
+        "deslopfy: wrote {} with {total} finding(s) in {} file(s)",
+        baseline::FILE_NAME,
+        counts.len()
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn list_rules(rules: &Rules<'_>) -> Outcome {

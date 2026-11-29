@@ -1,0 +1,143 @@
+# deslopfy
+
+A deterministic linter for the slop and bug-prone choices that `rustc` and `clippy` do not catch: comments that narrate instead of explain, tests that cannot fail, errors that vanish, blocking calls in async code, secrets in `Debug`, SQL built by `format!`.
+
+It parses with `ra_ap_syntax` (edition 2024, pinned) and resolves names only through `use` items. There are no types, so every result is reproducible and every message says what is wrong, why it matters and how to fix it, in one line. Clippy covers what needs types; deslopfy covers what name- and structure-level checks can.
+
+## Install
+
+```sh
+cargo install --git https://github.com/Miki000000/deslopfy
+```
+
+## Use
+
+```sh
+cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
+cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
+cargo deslopfy rules           # every rule with tier, on/off in this config, and a summary
+cargo deslopfy baseline        # record current counts in deslopfy-baseline.toml
+```
+
+Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in M file(s)`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on.
+
+Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every workspace member (`cargo metadata`), skipping `target/`. `src/` is one crate (library and binaries together, `src/bin/*` roots of their own); each file in `tests/`, `benches/`, `examples/` is its own crate. Files under `tests/` count as test code. Limits: `#[path]` and manifest target paths outside those directories are not followed.
+
+## Tiers
+
+| Tier | Meaning |
+|---|---|
+| core | always on; `deslopfy.toml` cannot switch it off (trying is a config error); only a per-line `lint-allow` |
+| default | on; `[rules] name = "off"` turns it off |
+| opt-in | off; `[rules] name = "on"` turns it on |
+
+There is no `warn` level: a finding fails the run. Adopt in existing code with the baseline below.
+
+## Rules
+
+| Rule | Tier | What it catches; how to fix |
+|---|---|---|
+| `blocking-in-async` | core | a blocking call inside async code; use the async equivalent or `spawn_blocking` |
+| `blocking-transitive` | core | async code calling a crate function that blocks further down; break the chain at its first link |
+| `unanalyzable-macro` | core | a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler` |
+| `unresolved-glob` | core | a glob import of a std module the linter cannot resolve; import the names you use |
+| `drop-call-result` | core | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
+| `result-to-default` | core | `.ok()`/`.unwrap_or_default()` on a fallible call in production code; handle the error |
+| `swallowed-error` | core | an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it |
+| `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
+| `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |
+| `tautological-assert` | core | an assert comparing a value with itself; compare with an independent value |
+| `masked-test-failure` | core | an assert where an `unwrap_or*` fallback equals the expected value; use `.expect(..)` |
+| `assert-in-detached-task` | core | an assert in a spawned task never joined; join it and assert in the test |
+| `fixed-temp-path` | core | a fixed temp path in a test; use a unique per-test directory |
+| `select-cancel-unsafe` | core | `read_exact`/`read_line`/`write_all`.. in a `select!` arm in a loop, losing data when another arm wins (not reported when every other arm breaks or returns); use a task or a cancel-safe call |
+| `flattened-error` | default | `map_err` turning the error into a string; keep the error and add context |
+| `select-timer-reset` | default | `sleep`/`timeout` built inside a `select!` arm in a loop; create it before the loop |
+| `secret-in-debug` | default | a secret-named field under derived `Debug`; implement `Debug` by hand |
+| `sql-format` | default | SQL built with `format!` interpolation; bind parameters |
+| `blocking-fs-probe` | default | `Path` probes (`exists`, `is_dir`) in async code; use async fs or `spawn_blocking` |
+| `cfg-test-in-production` | default | `cfg!(test)` / `#[cfg(not(test))]` in production; inject the difference |
+| `commented-out-code` | default | commented-out code; delete it |
+| `todo-marker` | default | `TODO`/`FIXME`/`XXX`/`HACK` in a comment; finish or delete |
+| `deferral-phrase` | default | wording announcing unfinished work; finish it or delete it |
+| `narrative-comment` | default | a comment narrating an edit; delete it, git has the history |
+| `redundant-comment` | default | a comment restating its code line; delete it |
+| `redundant-doc` | default | a doc repeating the name or signature; state a reason or delete |
+| `version-suffix-ident` | default | `foo_v2`/`foo_old` beside `foo`; keep one |
+| `unused-underscore-param` | default | a `_x` parameter of a free fn or inherent method; remove it |
+| `blanket-expect` | default | `#![allow]` or allowing a lint group; use `#[expect(lint, reason = ..)]` |
+| `bool-literal-arg` | default | `true`/`false` passed to a crate function; take an enum |
+| `comment-without-why` | opt-in | a `//` comment saying what, not why; English only (see `extra-why-words`) |
+| `magic-number` | opt-in | a numeric literal with no name; extract a `const` |
+| `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
+| `short-ident` | opt-in | a one-letter binding (not `i j x y`, tiny closures, or trait-impl parameters) |
+| `opaque-error-type` | opt-in | `Box<dyn Error>` or `Result<_, String>`; use a typed error |
+
+Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`, `todo-marker`, `deferral-phrase`, `narrative-comment`; in docs only unambiguous phrases count, in strings only "not yet implemented" and "in a real implementation"), **async** (`blocking-*`, `unanalyzable-macro`, `unresolved-glob`, `select-*`; test code is ignored), **errors** (`drop-call-result`, `result-to-default`, `swallowed-error`, `flattened-error`, `opaque-error-type`), **tests** (`test-*`, `tautological-assert`, `masked-test-failure`, `assert-in-detached-task`, `fixed-temp-path`, `cfg-test-in-production`), **security** (`secret-in-debug`, `sql-format`), **names** (`short-ident`, `magic-number`, `const-named-after-value`, `version-suffix-ident`, `unused-underscore-param`, `bool-literal-arg`, `blanket-expect`).
+
+## `lint-allow`
+
+```rust
+// lint-allow(swallowed-error): the socket is already closed, so there is nobody to tell
+```
+
+It covers exactly one line: its own when trailing code; otherwise the next line of code (for comment rules, the next non-blank line). The reason needs at least three words and must not be the rule name. An allow with an unknown rule, a thin reason, or one that suppresses nothing is itself an error (`lint-allow`) and cannot be allowed. An allow for a rule that is switched off is ignored.
+
+## Configuration: `deslopfy.toml` (workspace root; absent means defaults)
+
+```toml
+[rules]
+magic-number = "on"          # opt-in rule on
+narrative-comment = "off"    # default rule off; a core rule here is a config error
+
+[paths]
+exclude = ["benches/**", "src/generated/**"]   # globs (`*`, `**`, `?`); one that matches nothing is exit 2
+
+[options.magic-number]
+exempt-callees = ["Constraint", "mode"]        # literal arguments of these callees need no name
+
+[options.secret-in-debug]
+extra-field-words = ["sapisid"]                # more snake_case segments that mark a secret
+
+[options.comment-without-why]
+extra-why-words = ["porque", "pois"]           # reason words of your language
+```
+
+Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. All options are additive.
+
+## Baseline
+
+`cargo deslopfy baseline` writes `deslopfy-baseline.toml` (generated, do not edit) with the finding count per file and rule. Afterwards `cargo deslopfy` stays quiet while a count is equal, reports every finding of a (file, rule) pair whose count grew, and fails with a request to regenerate when a count fell, so the debt can only shrink. A renamed file loses its entry and fails closed. Limit: swapping an old finding for a new one in the same file and rule passes.
+
+## Recommended clippy lints alongside
+
+`map_err_ignore`, `let_underscore_must_use`, `wildcard_imports`, `eq_op`, `assertions_on_constants`, `ignore_without_reason`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `iter_over_hash_type`, and `allow-unwrap-in-tests`/`allow-expect-in-tests`/`allow-panic-in-tests` in `clippy.toml`.
+
+## Your own rules
+
+Implement `Check`, hand it to `cli::run_with`, and test it with `testing::check_fixtures`; your rules then show up in `rules`, `measure`, `deslopfy.toml` and `lint-allow` like the built-in ones.
+
+```rust
+use deslopfy::syntax::ast::{self, AstNode as _};
+use deslopfy::{Check, Findings, RuleInfo, SourceFile, Tier};
+
+static RULES: [RuleInfo; 1] = [RuleInfo::new("println-in-lib", Tier::Default, "`println!` in `src/lib.rs`")];
+struct NoPrintln;
+impl Check for NoPrintln {
+    fn rules(&self) -> &'static [RuleInfo] { &RULES }
+    fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+        // walk file.tree(), call out.report(&node, "println-in-lib", "message")
+    }
+}
+fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPrintln)]) }
+```
+
+`SourceFile` exposes `path()`, `text()`, `tree()`, `uses()` (name resolution), `crate_facts()` and `options()`; `Findings::in_test` and the `attrs`/`flow` helpers cover test detection and dataflow. A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ file: src/x.rs` and `//~ rule` at the end of a line; every rule needs a failing and a clean case. See `examples/custom_rule.rs`.
+
+**The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
+
+## Limits
+
+No types: rules match by name, arity and `use`-resolved paths (a `Result` alias is invisible; `self`-only method graph for `blocking-transitive`). Comment rules understand English only. Heuristics have false negatives by design; precision comes first.
+
+License: MIT OR Apache-2.0.

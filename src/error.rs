@@ -22,6 +22,8 @@ pub enum Error {
     Metadata(String),
     /// The output of `cargo metadata` is not the JSON that was expected.
     Json(serde_json::Error),
+    /// The baseline counts could not be written as TOML.
+    Serialize(toml::ser::Error),
 }
 
 impl Error {
@@ -43,6 +45,7 @@ impl fmt::Display for Error {
             ),
             Self::Io { what, source } => write!(out, "cannot access {what}: {source}"),
             Self::Json(source) => write!(out, "cannot read `cargo metadata` output: {source}"),
+            Self::Serialize(source) => write!(out, "cannot write the baseline: {source}"),
         }
     }
 }
@@ -53,6 +56,7 @@ impl std::error::Error for Error {
             Self::Config(source) => Some(source),
             Self::Io { source, .. } => Some(source),
             Self::Json(source) => Some(source),
+            Self::Serialize(source) => Some(source),
             Self::Setup(_) | Self::Metadata(_) => None,
         }
     }

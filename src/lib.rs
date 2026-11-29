@@ -8,6 +8,7 @@
 //! [`testing::check_fixtures`]. The API is 0.x: [`syntax`] re-exports a pinned `ra_ap_syntax`,
 //! which has no stable API, so updating it can break custom rules.
 
+mod baseline;
 mod check;
 pub mod cli;
 pub mod config;
