@@ -1,4 +1,4 @@
-//@ rules: magic-number, secret-in-debug, forbidden-error-types
+//@ rules: magic-number, secret-in-debug, flattened-error, opaque-error-type, comment-without-why
 //@ file: src/defaults.rs
 use ratatui::layout::Constraint;
 
@@ -13,10 +13,15 @@ struct Session {
     password: String, //~ secret-in-debug
 }
 
-fn load() -> Result<(), String> { //~ forbidden-error-types
+fn load() -> Result<(), String> { //~ opaque-error-type
     Ok(())
 }
 
 fn flatten() {
-    run().map_err(|e| e.to_string()); //~ forbidden-error-types
+    run().map_err(|e| e.to_string()); //~ flattened-error
+}
+//@ file: src/words.rs
+fn why() {
+    // reads the cache first porque a rede é lenta //~ comment-without-why
+    cache();
 }

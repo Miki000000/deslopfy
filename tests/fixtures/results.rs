@@ -60,6 +60,12 @@ async fn underscore_bindings(tx: Sender, handle: Handle) {
     let _guard = span.enter();
     let _touched = handle.touch(1);
     let _file = std::fs::remove_file(path);
+    let _ = tx.send(1); //~ drop-call-result
+    let _ = handle.save(1); //~ drop-call-result
+    let _ = tx.send(1)?;
+    let _ = span.enter();
+    let _ = handle.touch(1);
+    let _ = std::fs::remove_file(path);
 }
 
 fn swallowing(items: Vec<u8>) {

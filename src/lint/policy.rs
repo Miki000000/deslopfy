@@ -7,13 +7,13 @@ use super::Findings;
 use super::attrs;
 use super::paths::Uses;
 
-const RULE: &str = "forbidden-error-types";
-const NEUTRAL_FIX: &str = "a typed error or your error-report type";
+const FLATTENED: &str = "flattened-error";
+const OPAQUE: &str = "opaque-error-type";
+const FIX: &str = "a typed error or your crate's error-report type";
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, suggested: Option<&str>) {
-    let fix = suggested.map_or_else(|| NEUTRAL_FIX.to_owned(), |ty| format!("`{ty}`"));
-    error_types(cx, root, uses, &fix);
-    flattening_map_err(cx, root, suggested);
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+    error_types(cx, root, uses);
+    flattening_map_err(cx, root);
     unresolved_globs(cx, uses);
 }
 
@@ -35,7 +35,7 @@ fn unresolved_globs(cx: &mut Findings<'_>, uses: &Uses) {
     }
 }
 
-fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fix: &str) {
+fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for ty in root.descendants().filter_map(ast::PathType::cast) {
         let Some(path) = ty.path() else { continue };
         let full = uses.resolve(&path).unwrap_or_default();
@@ -46,8 +46,8 @@ fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fix: &str)
         if is_box && boxes_std_error(&path, uses) {
             cx.at(
                 start(ty.syntax()),
-                RULE,
-                format!("`Box<dyn Error>` loses the error's type and context; use {fix}"),
+                OPAQUE,
+                format!("`Box<dyn Error>` loses the error's type and context; use {FIX}"),
             );
         }
         let is_result = matches!(
@@ -61,9 +61,9 @@ fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fix: &str)
         {
             cx.at(
                 start(error.syntax()),
-                RULE,
+                OPAQUE,
                 format!(
-                    "`Result<_, {}>` carries only a message, so callers cannot match on it or see its source; use {fix}",
+                    "`Result<_, {}>` carries only a message, so callers cannot match on it or see its source; use {FIX}",
                     error.syntax().text()
                 ),
             );
@@ -71,13 +71,7 @@ fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fix: &str)
     }
 }
 
-/// `.wrap_err(..)` is eyre's method, so it is only suggested to a project that named an eyre type.
-fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode, suggested: Option<&str>) {
-    let how = if suggested.is_some_and(|ty| ty.contains("eyre")) {
-        " with `.wrap_err(..)` or `.wrap_err_with(|| ..)`"
-    } else {
-        ""
-    };
+fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
         let Some(name) = call.name_ref().filter(|name| name.text() == "map_err") else {
             continue;
@@ -88,8 +82,8 @@ fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode, suggested: Optio
         {
             cx.at(
                 start(name.syntax()),
-                RULE,
-                format!("`map_err` flattens the error into a string, dropping its source chain; keep the error and add context to it{how}"),
+                FLATTENED,
+                format!("`map_err` flattens the error into a string, dropping its source chain; keep the error and add context to it with {FIX}"),
             );
         }
     }

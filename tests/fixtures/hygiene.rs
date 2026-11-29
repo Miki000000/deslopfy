@@ -72,10 +72,10 @@ fn not_a_test() { run(); }
 fn helper() { run(); }
 
 fn strings() {
-    let a = "do this for now"; //~ deferral-phrase
+    let a = "do this for now";
     let b = "not yet implemented"; //~ deferral-phrase
     let c = "in a real implementation this would retry"; //~ deferral-phrase
-    let d = "kept simple for simplicity"; //~ deferral-phrase
+    let d = "kept simple for simplicity";
     let e = "stub";
     let f = "temporary fix";
     let g = "a dummy placeholder";
@@ -126,6 +126,18 @@ fn narrative() {
     run();
     // the cache is used since reads are slow
     run();
+}
+
+/// for now this retries //~ deferral-phrase
+fn doc_deferral() {}
+/// now uses the cache //~ narrative-comment
+fn doc_narrative() {}
+/// A stub of the clock; previously a placeholder, it no longer is, and was changed to a vec.
+/// Kept simple for simplicity, with a dummy mock inside.
+fn doc_loose_words() {}
+
+mod docs {
+    //! as requested, this module is temporary //~ narrative-comment
 }
 
 fn names() {

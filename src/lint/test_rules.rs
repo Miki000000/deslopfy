@@ -507,7 +507,7 @@ fn cfg_in_production(cx: &mut Findings<'_>, root: &SyntaxNode) {
             && mac
                 .token_tree()
                 .is_some_and(|tree| attrs::tokens(tree.syntax()) == ["(", "test", ")"]);
-        if only_test && !attrs::in_test(mac.syntax()) {
+        if only_test && !cx.in_test(mac.syntax()) {
             cx.at(
                 start(mac.syntax()),
                 "cfg-test-in-production",
@@ -521,7 +521,7 @@ fn cfg_in_production(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .filter(|tok| tok != "!")
             .collect();
         let negated = tokens == ["#", "[", "cfg", "(", "not", "(", "test", ")", ")", "]"];
-        if negated && !attrs::in_test(attr.syntax()) {
+        if negated && !cx.in_test(attr.syntax()) {
             cx.at(
                 start(attr.syntax()),
                 "cfg-test-in-production",
@@ -595,10 +595,11 @@ fn shares_temp_dir(method: &ast::MethodCallExpr, uses: &Uses) -> bool {
 }
 
 fn fixed_temp_paths(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+    let test_file = cx.is_test_file();
     for call in root
         .descendants()
         .filter_map(ast::CallExpr::cast)
-        .filter(|call| attrs::in_test(call.syntax()))
+        .filter(|call| test_file || attrs::in_test(call.syntax()))
     {
         let literal = call
             .arg_list()
@@ -610,7 +611,7 @@ fn fixed_temp_paths(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for method in root
         .descendants()
         .filter_map(ast::MethodCallExpr::cast)
-        .filter(|method| attrs::in_test(method.syntax()))
+        .filter(|method| test_file || attrs::in_test(method.syntax()))
     {
         let name = method_name(&method);
         let literal = name.as_deref() == Some("open")

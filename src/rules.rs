@@ -71,10 +71,10 @@ const fn rule(name: &'static str, tier: Tier, summary: &'static str) -> RuleInfo
     RuleInfo::new(name, tier, summary)
 }
 
-/// Provisional classification, pending the owner's approval: core catches real bugs or tests that
-/// cannot fail with high precision; default is opinionated or costly to adopt; opt-in is noisy or
-/// English-only.
-pub const RULES: [RuleInfo; 33] = [
+/// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
+/// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
+/// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
+pub const RULES: [RuleInfo; 35] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -126,9 +126,14 @@ pub const RULES: [RuleInfo; 33] = [
         "a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler`",
     ),
     rule(
-        "forbidden-error-types",
-        Tier::Core,
-        "`Box<dyn Error>`, `Result<_, String>` or `map_err` flattening an error into text; keep a typed error and its source",
+        "flattened-error",
+        Tier::Default,
+        "a `map_err` that turns the error into a string, losing its source; keep the error and add context",
+    ),
+    rule(
+        "opaque-error-type",
+        Tier::OptIn,
+        "`Box<dyn Error>` or `Result<_, String>`; use a typed error so callers can match on it",
     ),
     rule(
         "unresolved-glob",
@@ -137,7 +142,7 @@ pub const RULES: [RuleInfo; 33] = [
     ),
     rule(
         "short-ident",
-        Tier::Default,
+        Tier::OptIn,
         "a one-letter binding; name it for what the value is",
     ),
     rule(
@@ -153,7 +158,7 @@ pub const RULES: [RuleInfo; 33] = [
     rule(
         "drop-call-result",
         Tier::Core,
-        "a `Result` dropped on purpose (`drop(call)`, `let _x = call`); propagate, log or handle it",
+        "a `Result` dropped on purpose (`drop(call)`, `let _ = call`); propagate, log or handle it",
     ),
     rule(
         "swallowed-error",
@@ -194,7 +199,7 @@ pub const RULES: [RuleInfo; 33] = [
     ),
     rule(
         "const-named-after-value",
-        Tier::Default,
+        Tier::OptIn,
         "a const whose name spells its value (`PADDING_3`); name it for what it means",
     ),
     rule(
@@ -229,22 +234,27 @@ pub const RULES: [RuleInfo; 33] = [
     ),
     rule(
         "fixed-temp-path",
-        Tier::Default,
+        Tier::Core,
         "a fixed temp path in a test; use a unique per-test directory",
     ),
     rule(
         "secret-in-debug",
-        Tier::Core,
+        Tier::Default,
         "a secret-named field under derived `Debug`; implement `Debug` by hand or use a secret type",
     ),
     rule(
         "select-timer-reset",
+        Tier::Default,
+        "a timer built inside a `select!` arm in a loop restarts every pass; create it before the loop",
+    ),
+    rule(
+        "select-cancel-unsafe",
         Tier::Core,
-        "a timer or non-cancel-safe read built inside a `select!` arm in a loop; create it before the loop",
+        "a non-cancel-safe read or write in a `select!` arm in a loop loses data when another arm wins; use a task or a cancel-safe call",
     ),
     rule(
         "sql-format",
-        Tier::Core,
+        Tier::Default,
         "SQL built with `format!` interpolation; bind parameters instead",
     ),
 ];

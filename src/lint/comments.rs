@@ -47,7 +47,7 @@ struct PlainComment {
     text: String,
 }
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
     let mut plain = Vec::new();
     for tok in root
@@ -101,7 +101,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str) {
     for ((_, inner), (parent, lines)) in docs {
         check_doc(cx, inner, &parent, &lines, file_stem);
     }
-    plain_groups(cx, plain);
+    plain_groups(cx, plain, extra_why);
 }
 
 /// The prose of a `/* */` comment: delimiters and the leading `*` of each line removed.
@@ -246,11 +246,10 @@ fn all_covered(prose: &str, known: &HashSet<String>) -> bool {
         && prose_words(prose).iter().all(|word| known.contains(word))
 }
 
-fn states_why(prose: &str) -> bool {
-    words(prose)
-        .iter()
-        .any(|word| WHY_WORDS.contains(&word.as_str()))
-        || prose.to_lowercase().contains("in case")
+fn states_why(prose: &str, extra_why: &[String]) -> bool {
+    words(prose).iter().any(|word| {
+        WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
+    }) || prose.to_lowercase().contains("in case")
 }
 
 fn header_idents(node: &SyntaxNode) -> HashSet<String> {
@@ -283,7 +282,7 @@ const fn skipped_in_header(kind: SyntaxKind) -> bool {
     )
 }
 
-fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>) {
+fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, extra_why: &[String]) {
     let mut groups: Vec<Vec<PlainComment>> = Vec::new();
     for comment in plain {
         match groups.last_mut() {
@@ -300,11 +299,11 @@ fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>) {
         }
     }
     for group in groups {
-        check_group(cx, &group);
+        check_group(cx, &group, extra_why);
     }
 }
 
-fn check_group(cx: &mut Findings<'_>, group: &[PlainComment]) {
+fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[String]) {
     let (Some(head), Some(tail)) = (group.first(), group.last()) else {
         return;
     };
@@ -343,7 +342,8 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment]) {
             "redundant-comment",
             format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
         );
-    } else if !states_why(&body) && !REASON_TAGS.iter().any(|tag| body.starts_with(tag)) {
+    } else if !states_why(&body, extra_why) && !REASON_TAGS.iter().any(|tag| body.starts_with(tag))
+    {
         cx.diag(head.line, "comment-without-why", WHY_MSG.into());
     }
 }

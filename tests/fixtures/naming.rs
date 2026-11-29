@@ -40,6 +40,14 @@ fn idents(p: &Path) { //~ short-ident
 
 fn coords(x: u16, y: u16) {}
 
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+}
+
+impl Name {
+    fn inherent(&self, f: &mut Out) {} //~ short-ident
+}
+
 fn numbers() {
     let millis = secs * 1000; //~ magic-number
     let ratio = 0.5; //~ magic-number

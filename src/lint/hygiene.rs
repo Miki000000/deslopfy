@@ -10,12 +10,23 @@ use super::comments::words;
 use super::project::{CrateFacts, FileFacts};
 use super::test_rules;
 
-/// Phrases that announce unfinished work; matched as whole words, in comments and strings.
-const DEFERRAL_PHRASES: [&[&str]; 4] = [
+/// Phrases that announce unfinished work in a `//` or `/* */` comment; matched as whole words.
+const COMMENT_PHRASES: [&[&str]; 4] = [
     &["for", "now"],
     &["not", "yet", "implemented"],
     &["in", "a", "real", "implementation"],
     &["for", "simplicity"],
+];
+/// In docs only the phrases that are unambiguous: "for simplicity" explains a design there.
+const DOC_PHRASES: [&[&str]; 3] = [
+    &["for", "now"],
+    &["not", "yet", "implemented"],
+    &["in", "a", "real", "implementation"],
+];
+/// In strings only these: the shorter hedges are ordinary user-interface text.
+const STRING_PHRASES: [&[&str]; 2] = [
+    &["not", "yet", "implemented"],
+    &["in", "a", "real", "implementation"],
 ];
 /// Single words that mean the same, but only in comments, since a string may name one legitimately.
 const DEFERRAL_WORDS: [&str; 3] = ["stub", "placeholder", "dummy"];
@@ -28,6 +39,9 @@ const NARRATIVE_PHRASES: [&[&str]; 5] = [
     &["changed", "to"],
     &["as", "requested"],
 ];
+/// Docs say what an item is, so only phrases that cannot be anything else count there: a doc may
+/// legitimately say a thing was `previously` something, or `no longer` does a thing.
+const DOC_NARRATIVE_PHRASES: [&[&str]; 2] = [&["now", "uses"], &["as", "requested"]];
 const LINT_GROUPS: [&str; 18] = [
     "warnings",
     "unused",
@@ -96,7 +110,7 @@ fn token_rules(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let offset = tok.text_range().start().into();
         if tok.kind() == SyntaxKind::STRING {
             let text = words(tok.text());
-            if DEFERRAL_PHRASES
+            if STRING_PHRASES
                 .iter()
                 .any(|phrase| has_phrase(&text, phrase))
             {
@@ -120,24 +134,31 @@ const fn is_comment(kind: SyntaxKind) -> bool {
 fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
     let raw = tok.text().to_ascii_lowercase();
     let text = words(&raw);
+    let is_doc = tok.kind() != SyntaxKind::COMMENT;
     let temporary = text.windows(2).any(|pair| match pair {
         [first, second] => first == "temporary" && TEMPORARY_NOUNS.contains(&second.as_str()),
         _ => false,
     });
-    let mock = text.iter().any(|word| word == "mock")
-        && !tok.parent().is_some_and(|parent| attrs::in_test(&parent));
-    let deferral = DEFERRAL_PHRASES
-        .iter()
-        .any(|phrase| has_phrase(&text, phrase))
-        || text
+    let phrases: &[&[&str]] = if is_doc {
+        &DOC_PHRASES
+    } else {
+        &COMMENT_PHRASES
+    };
+    let loose_word = !is_doc
+        && (text
             .iter()
             .any(|word| DEFERRAL_WORDS.contains(&word.as_str()))
-        || temporary
-        || mock;
-    if deferral {
+            || (text.iter().any(|word| word == "mock")
+                && !tok.parent().is_some_and(|parent| cx.in_test(&parent))));
+    if phrases.iter().any(|phrase| has_phrase(&text, phrase)) || temporary || loose_word {
         cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
     }
-    let narrative = NARRATIVE_PHRASES
+    let narrative_phrases: &[&[&str]] = if is_doc {
+        &DOC_NARRATIVE_PHRASES
+    } else {
+        &NARRATIVE_PHRASES
+    };
+    let narrative = narrative_phrases
         .iter()
         .any(|phrase| has_phrase(&text, phrase))
         || raw.contains("fixed:");

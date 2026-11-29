@@ -129,7 +129,12 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
     };
     let mut found = Found::default();
     async_bodies(root, None, &walk, &mut found);
-    for site in found.sites {
+    let sites: Vec<Site> = found
+        .sites
+        .into_iter()
+        .filter(|site| !cx.in_test_at(root, site.offset))
+        .collect();
+    for site in sites {
         let msg = match site.rule {
             PROBE_RULE => format!(
                 "`{}` hits the filesystem inside async code and stalls the runtime worker; use `tokio::fs` or move it into `spawn_blocking`",
@@ -147,7 +152,12 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
         cx.at(site.offset, site.rule, msg);
     }
     let Some(facts) = file.facts else { return };
-    for call in found.calls {
+    let calls: Vec<Call> = found
+        .calls
+        .into_iter()
+        .filter(|call| !cx.in_test_at(root, call.offset))
+        .collect();
+    for call in calls {
         if let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) {
             cx.at(
                 call.offset,

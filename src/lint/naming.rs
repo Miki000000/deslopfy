@@ -41,7 +41,11 @@ fn short_idents(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for pat in root.descendants().filter_map(ast::IdentPat::cast) {
         let Some(name) = pat.name() else { continue };
         let text = name.text();
-        if text.chars().count() != 1 || SHORT_OK.contains(&text) || in_tiny_closure(&pat) {
+        if text.chars().count() != 1
+            || SHORT_OK.contains(&text)
+            || in_tiny_closure(&pat)
+            || in_trait_impl_param(&pat)
+        {
             continue;
         }
         cx.at(
@@ -50,6 +54,17 @@ fn short_idents(cx: &mut Findings<'_>, root: &SyntaxNode) {
             format!("`{text}` is a one-letter name, so readers must trace its definition to learn what it holds; rename it after what the value is"),
         );
     }
+}
+
+/// A parameter of a method in `impl Trait for T`: the trait fixed the signature, and its docs
+/// name the parameter the way everyone writes it (`f` in `fmt`).
+fn in_trait_impl_param(pat: &ast::IdentPat) -> bool {
+    let mut ancestors = pat.syntax().ancestors();
+    let in_param = ancestors.any(|node| node.kind() == SyntaxKind::PARAM);
+    in_param
+        && ancestors
+            .find_map(ast::Impl::cast)
+            .is_some_and(|item| item.trait_().is_some())
 }
 
 /// A parameter of a closure whose body is one expression, where the use sits next to the name.

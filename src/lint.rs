@@ -143,9 +143,16 @@ fn split_allow(comment: &str) -> Option<(&str, &str)> {
     Some((rule, reason))
 }
 
+/// Whether a workspace-relative path is in a package's `tests/` directory.
+/// shortcut: a package whose own directory is called `tests` is taken for test code, rename it.
+fn is_test_path(path: &str) -> bool {
+    path.starts_with("tests/") || path.contains("/tests/")
+}
+
 /// Runs every check on one file and returns the findings that survive `lint-allow` and the config.
 pub fn lint_file(file: &SourceFile<'_>, checks: &[Box<dyn Check>], rules: &Rules<'_>) -> Vec<Diag> {
     let mut findings = Findings::new(file.text(), rules);
+    findings.test_file = is_test_path(file.path());
     findings.collect_allows(file.tree());
     for check in checks {
         check.check(file, &mut findings);
@@ -174,9 +181,9 @@ impl Check for Builtin {
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        comments::check(out, root, stem);
+        comments::check(out, root, stem, &options.extra_why_words);
         blocking::check(out, root, uses, file.file_facts());
-        policy::check(out, root, uses, options.suggested_error.as_deref());
+        policy::check(out, root, uses);
         naming::check(out, root, uses, file.file_facts());
         magic::check(out, root, uses, &options.exempt_callees);
         results::check(out, root, uses, file.file_facts());
@@ -223,6 +230,7 @@ pub struct Findings<'a> {
     line_starts: Vec<usize>,
     diags: Vec<Diag>,
     allows: BTreeSet<(usize, &'static str, bool)>,
+    test_file: bool,
     rules: &'a Rules<'a>,
 }
 
@@ -236,6 +244,7 @@ impl<'a> Findings<'a> {
             line_starts,
             diags: Vec::new(),
             allows: BTreeSet::new(),
+            test_file: false,
             rules,
         }
     }
@@ -244,6 +253,27 @@ impl<'a> Findings<'a> {
     /// how to fix it, in one line, so the reader needs not open the rule's code.
     pub fn report(&mut self, at: impl Into<Offset>, rule: &'static str, msg: impl Into<String>) {
         self.at(at.into().0, rule, msg.into());
+    }
+
+    /// Whether `node` is test code: inside an item marked as a test, or anywhere in a file under
+    /// a `tests/` directory, whose helpers have no attribute to say so.
+    #[must_use]
+    pub fn in_test(&self, node: &SyntaxNode) -> bool {
+        self.test_file || attrs::in_test(node)
+    }
+
+    /// [`Findings::in_test`] for a byte offset, for findings that carry a position, not a node.
+    pub(crate) fn in_test_at(&self, root: &SyntaxNode, offset: usize) -> bool {
+        self.test_file
+            || u32::try_from(offset)
+                .ok()
+                .and_then(|at| root.token_at_offset(TextSize::from(at)).right_biased())
+                .and_then(|tok| tok.parent())
+                .is_some_and(|parent| attrs::in_test(&parent))
+    }
+
+    pub(crate) const fn is_test_file(&self) -> bool {
+        self.test_file
     }
 
     pub(crate) fn line_of(&self, offset: usize) -> usize {

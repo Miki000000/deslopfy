@@ -4,7 +4,6 @@ use ra_ap_syntax::SyntaxNode;
 use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
 
 use super::Findings;
-use super::attrs;
 use super::flow;
 use super::paths::{Uses, segments};
 use super::project::{CrateFacts, FileFacts};
@@ -105,12 +104,14 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
         }
     }
     for binding in root.descendants().filter_map(ast::LetStmt::cast) {
-        let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
-            continue;
+        let pat = binding.pat();
+        let underscored = if let Some(ast::Pat::IdentPat(ident)) = &pat {
+            ident
+                .name()
+                .is_some_and(|name| name.text().len() > 1 && name.text().starts_with('_'))
+        } else {
+            matches!(pat, Some(ast::Pat::WildcardPat(_)))
         };
-        let underscored = pat
-            .name()
-            .is_some_and(|name| name.text().len() > 1 && name.text().starts_with('_'));
         let name = binding
             .initializer()
             .and_then(|init| fallible_name(&init, Position::UnderscoreLet, uses, facts));
@@ -118,7 +119,7 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
             cx.at(
                 start(binding.syntax()),
                 DROP_RULE,
-                format!("`let _x = ..` throws away the `Result` of `{name}`; propagate it with `?`, log it, or branch on `.is_err()`"),
+                format!("`let _ = ..` throws away the `Result` of `{name}`; propagate it with `?`, log it, or branch on `.is_err()`"),
             );
         }
     }
@@ -252,7 +253,7 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
             .syntax()
             .parent()
             .is_some_and(|parent| parent.kind() == ra_ap_syntax::SyntaxKind::TRY_EXPR);
-        if !DEFAULTING.contains(&method.text()) || propagated || attrs::in_test(call.syntax()) {
+        if !DEFAULTING.contains(&method.text()) || propagated || cx.in_test(call.syntax()) {
             continue;
         }
         let Some(source) = call

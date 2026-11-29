@@ -24,8 +24,9 @@ pub struct Options {
     /// `secret-in-debug`: extra `snake_case` field-name segments that mark a secret, for
     /// project-specific names such as a vendor's cookie.
     pub extra_field_words: Vec<String>,
-    /// `forbidden-error-types`: the error type findings tell the user to use instead.
-    pub suggested_error: Option<String>,
+    /// `comment-without-why`: words that state a reason in the project's language, added to the
+    /// built-in English ones (`because`, `since`, ..).
+    pub extra_why_words: Vec<String>,
 }
 
 /// A parsed and validated `deslopfy.toml`.
@@ -64,7 +65,7 @@ struct RawPaths {
 struct RawOptions {
     magic_number: RawMagicNumber,
     secret_in_debug: RawSecretInDebug,
-    forbidden_error_types: RawForbiddenErrorTypes,
+    comment_without_why: RawCommentWithoutWhy,
 }
 
 #[derive(Deserialize, Default)]
@@ -81,8 +82,8 @@ struct RawSecretInDebug {
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct RawForbiddenErrorTypes {
-    suggested_error: Option<String>,
+struct RawCommentWithoutWhy {
+    extra_why_words: Vec<String>,
 }
 
 impl Config {
@@ -147,7 +148,7 @@ impl Config {
         config.options = Options {
             exempt_callees: raw.options.magic_number.exempt_callees,
             extra_field_words: raw.options.secret_in_debug.extra_field_words,
-            suggested_error: raw.options.forbidden_error_types.suggested_error,
+            extra_why_words: raw.options.comment_without_why.extra_why_words,
         };
         Ok(config)
     }
@@ -178,21 +179,21 @@ mod tests {
     fn empty_config_is_the_tier_defaults() {
         let config = parse("").expect("empty config parses");
         assert!(config.is_enabled("blocking-in-async"), "core is on");
-        assert!(config.is_enabled("short-ident"), "default is on");
+        assert!(config.is_enabled("todo-marker"), "default is on");
         assert!(!config.is_enabled("magic-number"), "opt-in is off");
     }
 
     #[test]
     fn switches_turn_defaults_off_and_opt_ins_on() {
-        let config = parse("[rules]\nmagic-number = \"on\"\nshort-ident = \"off\"\n")
+        let config = parse("[rules]\nmagic-number = \"on\"\ntodo-marker = \"off\"\n")
             .expect("valid switches parse");
         assert!(config.is_enabled("magic-number"), "opt-in turned on");
-        assert!(!config.is_enabled("short-ident"), "default turned off");
+        assert!(!config.is_enabled("todo-marker"), "default turned off");
     }
 
     #[test]
     fn a_core_rule_in_rules_is_an_error_naming_the_escape() {
-        let error = parse("[rules]\nsql-format = \"off\"\n")
+        let error = parse("[rules]\ndrop-call-result = \"off\"\n")
             .expect_err("core is not switchable")
             .to_string();
         assert!(error.contains("core rule"), "says why: {error}");
@@ -225,16 +226,12 @@ mod tests {
     #[test]
     fn options_and_excludes_are_read() {
         let config = parse(
-            "[paths]\nexclude = [\"a/**\"]\n[options.magic-number]\nexempt-callees = [\"mode\"]\n[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n[options.forbidden-error-types]\nsuggested-error = \"eyre::Report\"\n",
+            "[paths]\nexclude = [\"a/**\"]\n[options.magic-number]\nexempt-callees = [\"mode\"]\n[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n[options.comment-without-why]\nextra-why-words = [\"porque\"]\n",
         )
         .expect("options parse");
         assert_eq!(config.exclude, ["a/**"], "exclude globs");
         assert_eq!(config.options.exempt_callees, ["mode"], "callees");
         assert_eq!(config.options.extra_field_words, ["sapisid"], "words");
-        assert_eq!(
-            config.options.suggested_error.as_deref(),
-            Some("eyre::Report"),
-            "error"
-        );
+        assert_eq!(config.options.extra_why_words, ["porque"], "why words");
     }
 }

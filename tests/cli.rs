@@ -61,7 +61,7 @@ mod tests {
         String::from_utf8_lossy(&output.stderr).into_owned()
     }
 
-    const SHORT_NAME: &str = "pub fn first() -> u8 {\n    let a = 1;\n    a\n}\n";
+    const SHORT_NAME: &str = "pub fn first() {\n    // TODO: finish it\n}\n";
 
     #[test]
     fn a_clean_project_exits_0() {
@@ -85,7 +85,7 @@ mod tests {
         let output = project.run(&["lint"]);
         assert_eq!(output.status.code(), Some(1), "finding exits 1");
         assert!(
-            stdout(&output).contains("src/lib.rs:2:9: [short-ident]"),
+            stdout(&output).contains("src/lib.rs:2:5: [todo-marker]"),
             "file:line:column: [rule]: {}",
             stdout(&output)
         );
@@ -116,11 +116,11 @@ mod tests {
         );
         let output = stdout(&project.run(&[]));
         assert!(
-            output.contains("tests/it.rs:2:9"),
+            output.contains("tests/it.rs:2:5"),
             "tests are linted: {output}"
         );
         assert!(
-            output.contains("examples/demo.rs:2:9"),
+            output.contains("examples/demo.rs:2:5"),
             "examples are linted: {output}"
         );
     }
@@ -225,7 +225,7 @@ mod tests {
             "core_in_config",
             &[
                 ("src/lib.rs", ""),
-                ("deslopfy.toml", "[rules]\nsql-format = \"off\"\n"),
+                ("deslopfy.toml", "[rules]\ndrop-call-result = \"off\"\n"),
             ],
         );
         let output = project.run(&[]);
@@ -302,7 +302,7 @@ mod tests {
                 ("src/lib.rs", ""),
                 (
                     "deslopfy.toml",
-                    "[rules]\nmagic-number = \"on\"\nshort-ident = \"off\"\n",
+                    "[rules]\nmagic-number = \"on\"\ntodo-marker = \"off\"\n",
                 ),
             ],
         );
@@ -317,8 +317,8 @@ mod tests {
         };
         assert_eq!(output.status.code(), Some(0), "rules exits 0");
         assert_eq!(
-            row("sql-format"),
-            ["sql-format", "core", "on"],
+            row("drop-call-result"),
+            ["drop-call-result", "core", "on"],
             "core is on"
         );
         assert_eq!(
@@ -327,8 +327,8 @@ mod tests {
             "opt-in turned on"
         );
         assert_eq!(
-            row("short-ident"),
-            ["short-ident", "default", "off"],
+            row("todo-marker"),
+            ["todo-marker", "default", "off"],
             "default turned off"
         );
     }
@@ -355,32 +355,35 @@ mod tests {
     }
 
     #[test]
-    fn options_change_what_findings_suggest_and_what_counts_as_a_secret() {
-        let source = "pub struct Login {\n    sapisid: String,\n}\n\npub fn run() -> Result<(), Box<dyn std::error::Error>> {\n    Ok(())\n}\n";
-        let plain = Project::new("options_default", &[("src/lib.rs", source)]);
+    fn options_extend_secret_words_and_opaque_errors_suggest_neutrally() {
+        let source = "#[derive(Debug)]\npub struct Login {\n    sapisid: String,\n}\n\npub fn run() -> Result<(), Box<dyn std::error::Error>> {\n    Ok(())\n}\n";
+        let plain = Project::new(
+            "options_default",
+            &[
+                ("src/lib.rs", source),
+                ("deslopfy.toml", "[rules]\nopaque-error-type = \"on\"\n"),
+            ],
+        );
         let plain_output = stdout(&plain.run(&[]));
         assert!(
-            plain_output.contains("your error-report type"),
+            plain_output.contains("your crate's error-report type"),
             "neutral suggestion: {plain_output}"
+        );
+        assert!(
+            !plain_output.contains("[secret-in-debug]"),
+            "sapisid is not a secret word by default: {plain_output}"
         );
         let configured = Project::new(
             "options_set",
             &[
-                (
-                    "src/lib.rs",
-                    &source.replace("pub struct", "#[derive(Debug)]\npub struct"),
-                ),
+                ("src/lib.rs", source),
                 (
                     "deslopfy.toml",
-                    "[options.forbidden-error-types]\nsuggested-error = \"color_eyre::Report\"\n[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n",
+                    "[options.secret-in-debug]\nextra-field-words = [\"sapisid\"]\n",
                 ),
             ],
         );
         let output = stdout(&configured.run(&[]));
-        assert!(
-            output.contains("use `color_eyre::Report`"),
-            "configured suggestion: {output}"
-        );
         assert!(
             output.contains("[secret-in-debug]"),
             "extra word is a secret: {output}"

@@ -8,7 +8,8 @@ use super::Findings;
 use super::macros::{self, Body, Expansion};
 use super::paths::Uses;
 
-const RULE: &str = "select-timer-reset";
+const TIMER_RULE: &str = "select-timer-reset";
+const CANCEL_RULE: &str = "select-cancel-unsafe";
 const TIMERS: [&str; 3] = ["sleep", "sleep_until", "timeout"];
 const NOT_CANCEL_SAFE: [&str; 7] = [
     "read_exact",
@@ -33,10 +34,17 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
         let Body::Parsed(expansion) = macros::expand(&mac, None) else {
             continue;
         };
-        for future in arm_futures(&expansion) {
+        let handlers = arm_handlers(&expansion);
+        for (index, future) in arm_futures(&expansion).iter().enumerate() {
+            let others_leave = handlers.len() > 1
+                && handlers
+                    .iter()
+                    .enumerate()
+                    .all(|(other, handler)| other == index || leaves(handler));
             for node in future.syntax().descendants() {
-                if let Some((offset, msg)) = recreated(&node, uses, &expansion) {
-                    cx.at(expansion.map(offset), RULE, msg);
+                if let Some((offset, rule, msg)) = recreated(&node, uses, &expansion, others_leave)
+                {
+                    cx.at(expansion.map(offset), rule, msg);
                 }
             }
         }
@@ -83,8 +91,15 @@ fn arm_futures(expansion: &Expansion) -> Vec<ast::Expr> {
         .collect()
 }
 
-/// Offset in the expansion and message for a call that starts over on every pass.
-fn recreated(node: &SyntaxNode, uses: &Uses, expansion: &Expansion) -> Option<(usize, String)> {
+/// Offset in the expansion, rule and message for a call that starts over on every pass. A read
+/// or write is let through when every other arm leaves the loop, since the data lost to a
+/// cancellation then dies with the loop anyway.
+fn recreated(
+    node: &SyntaxNode,
+    uses: &Uses,
+    expansion: &Expansion,
+    others_leave: bool,
+) -> Option<(usize, &'static str, String)> {
     if let Some(call) = ast::CallExpr::cast(node.clone())
         && let Some(ast::Expr::PathExpr(callee)) = call.expr()
         && let Some(path) = callee.path()
@@ -96,6 +111,7 @@ fn recreated(node: &SyntaxNode, uses: &Uses, expansion: &Expansion) -> Option<(u
         if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) {
             return Some((
                 callee.syntax().text_range().start().into(),
+                TIMER_RULE,
                 format!(
                     "`{name}(..)` in a `select!` arm inside a loop restarts every pass, so it never fires while other arms stay busy; create it before the loop (`let timer = {name}(..); tokio::pin!(timer);`, select on `&mut timer`) or use `interval`"
                 ),
@@ -104,10 +120,50 @@ fn recreated(node: &SyntaxNode, uses: &Uses, expansion: &Expansion) -> Option<(u
     }
     let call = ast::MethodCallExpr::cast(node.clone())?;
     let name = call.name_ref()?;
-    NOT_CANCEL_SAFE.contains(&name.text()).then(|| {
+    (NOT_CANCEL_SAFE.contains(&name.text()) && !others_leave).then(|| {
         (
             name.syntax().text_range().start().into(),
+            CANCEL_RULE,
             format!("`{name}` in a `select!` arm inside a loop loses the data it already transferred when another arm wins; move it to its own task or use a cancel-safe call (`read`, `next_line`, `recv`)"),
         )
     })
+}
+
+/// The arms' handlers: the blocks `macros::expand` puts directly in the body, in arm order.
+fn arm_handlers(expansion: &Expansion) -> Vec<ast::BlockExpr> {
+    let Some(body) = expansion.root.descendants().find_map(ast::StmtList::cast) else {
+        return Vec::new();
+    };
+    body.statements()
+        .filter_map(|stmt| {
+            let ast::Stmt::ExprStmt(stmt) = stmt else {
+                return None;
+            };
+            let ast::Expr::BlockExpr(block) = stmt.expr()? else {
+                return None;
+            };
+            Some(block)
+        })
+        .collect()
+}
+
+/// Whether the handler ends by leaving the loop (`break`, `return`), looking through the extra
+/// block the macro expansion wraps around a braced handler.
+fn leaves(handler: &ast::BlockExpr) -> bool {
+    let Some(body) = handler.stmt_list() else {
+        return false;
+    };
+    let end = body
+        .tail_expr()
+        .or_else(|| match body.statements().last()? {
+            ast::Stmt::ExprStmt(stmt) => stmt.expr(),
+            ast::Stmt::LetStmt(_) | ast::Stmt::Item(_) => None,
+        });
+    if let Some(ast::Expr::BlockExpr(inner)) = &end {
+        return leaves(inner);
+    }
+    matches!(
+        end,
+        Some(ast::Expr::BreakExpr(_) | ast::Expr::ReturnExpr(_))
+    )
 }

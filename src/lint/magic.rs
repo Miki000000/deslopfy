@@ -28,6 +28,9 @@ struct Scan<'s> {
 }
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, exempt_callees: &[String]) {
+    if cx.is_test_file() {
+        return;
+    }
     let scan = Scan {
         uses,
         anchor: None,

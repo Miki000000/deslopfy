@@ -4,10 +4,9 @@ use ra_ap_syntax::ast::{self, AstNode as _, HasName as _, PathSegmentKind};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 
 /// Globs over these modules hide which blocking function a bare name is.
-const OPAQUE_GLOBS: [&[&str]; 7] = [
+const OPAQUE_GLOBS: [&[&str]; 6] = [
     &["std", "fs"],
     &["std", "io"],
-    &["std", "io", "prelude"],
     &["std", "thread"],
     &["std", "net"],
     &["std", "process"],

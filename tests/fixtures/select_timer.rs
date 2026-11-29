@@ -1,4 +1,4 @@
-//@ rules: select-timer-reset
+//@ rules: select-timer-reset, select-cancel-unsafe
 //@ file: src/pump.rs
 use tokio::io::AsyncReadExt;
 use tokio::time;
@@ -48,34 +48,44 @@ async fn timer_in_other_loops(mut rx: Receiver) {
     }
 }
 
+async fn shutdown_that_keeps_running(mut sock: Socket, mut shutdown: Receiver, mut rx: Receiver) {
+    loop {
+        tokio::select! {
+            r = sock.read_exact(&mut hdr) => handle(r), //~ select-cancel-unsafe
+            _ = shutdown.recv() => break,
+            Some(msg) = rx.recv() => handle(msg),
+        }
+    }
+}
+
 async fn not_cancel_safe(mut reader: Reader, mut writer: Writer, mut rx: Receiver) {
     loop {
         tokio::select! {
-            read = reader.read_exact(&mut buf) => handle(read), //~ select-timer-reset
+            read = reader.read_exact(&mut buf) => handle(read), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            read = reader.read_to_end(&mut out) => handle(read), //~ select-timer-reset
+            read = reader.read_to_end(&mut out) => handle(read), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            read = reader.read_to_string(&mut text) => handle(read), //~ select-timer-reset
+            read = reader.read_to_string(&mut text) => handle(read), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            read = reader.read_line(&mut text) => handle(read), //~ select-timer-reset
+            read = reader.read_line(&mut text) => handle(read), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            read = reader.read_until(b'\n', &mut out) => handle(read), //~ select-timer-reset
+            read = reader.read_until(b'\n', &mut out) => handle(read), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            sent = writer.write_all(&data) => handle(sent), //~ select-timer-reset
+            sent = writer.write_all(&data) => handle(sent), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            sent = writer.write_all_buf(&mut data) => handle(sent), //~ select-timer-reset
+            sent = writer.write_all_buf(&mut data) => handle(sent), //~ select-cancel-unsafe
             Some(msg) = rx.recv() => handle(msg),
         }
     }
@@ -145,6 +155,23 @@ async fn quiet(mut rx: Receiver, mut tick: Interval) {
         tokio::select! {
             _ = tick.tick() => {}
             Some(msg) = rx.recv() => handle(msg),
+        }
+    }
+}
+
+async fn shutdown_ends_the_loop(mut sock: Socket, mut shutdown: Receiver) {
+    loop {
+        tokio::select! {
+            r = sock.read_exact(&mut hdr) => handle(r),
+            _ = shutdown.recv() => break,
+        }
+        tokio::select! {
+            r = sock.read_line(&mut text) => handle(r),
+            _ = shutdown.recv() => return,
+        }
+        tokio::select! {
+            r = sock.write_all(&data) => handle(r),
+            _ = shutdown.recv() => { log(); break }
         }
     }
 }
