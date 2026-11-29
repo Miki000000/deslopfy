@@ -116,3 +116,13 @@ fn bench(path: &Path) {
 fn main() {
     let text = std::fs::read_to_string("x").unwrap_or_default();
 }
+
+//@ file: src/build.rs
+fn main() {
+    let text = std::fs::read_to_string("x").unwrap_or_default(); //~ result-to-default
+}
+
+//@ file: src/cmd/build.rs
+fn run(path: &Path) {
+    let text = std::fs::read_to_string(path).unwrap_or_default(); //~ result-to-default
+}

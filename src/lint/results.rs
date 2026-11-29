@@ -70,7 +70,7 @@ pub fn check(
     file: &FileFacts<'_>,
     path: &str,
 ) {
-    swallowed_errors(cx, root);
+    swallowed_errors(cx, root, uses);
     if let Some(facts) = file.facts {
         dropped_results(cx, root, uses, facts);
         if !is_bench_or_build_script(path) {
@@ -83,10 +83,9 @@ pub fn check(
 /// Benchmarks and build scripts are not the shipped program: a failed read there stops a
 /// build or skews a number, it does not corrupt a running service.
 fn is_bench_or_build_script(path: &str) -> bool {
-    path.starts_with("benches/")
-        || path.contains("/benches/")
-        || path == "build.rs"
-        || path.ends_with("/build.rs")
+    let under_src = path.starts_with("src/") || path.contains("/src/");
+    let file = path.rsplit('/').next().unwrap_or_default();
+    !under_src && (path.starts_with("benches/") || path.contains("/benches/") || file == "build.rs")
 }
 
 fn start(node: &SyntaxNode) -> usize {
@@ -160,7 +159,9 @@ fn dropped_ok_statements(
         let Some(ast::Expr::MethodCallExpr(call)) = stmt.expr().map(peel) else {
             continue;
         };
-        if call.name_ref().is_some_and(|name| name.text() == "ok")
+        if call
+            .name_ref()
+            .is_some_and(|name| name.text() == "ok" || DEFAULTING.contains(&name.text()))
             && let Some(source) = call
                 .receiver()
                 .and_then(|receiver| fallible_source(&receiver, uses, facts))
@@ -168,7 +169,7 @@ fn dropped_ok_statements(
             cx.at(
                 start(call.syntax()),
                 DROP_RULE,
-                format!("`.ok();` throws away the `Result` of `{source}` with its error; propagate it with `?`, log it, or branch on `.is_err()`"),
+                format!("this statement throws away the `Result` of `{source}` with its error; propagate it with `?`, log it, or branch on `.is_err()`"),
             );
         }
     }
@@ -616,7 +617,7 @@ fn ignores_error(pat: Option<&ast::Pat>, variant: &str) -> bool {
 
 /// `query.single()`/`query.get_mut(entity)` on a parameter typed `Query<..>` (Bevy): the
 /// `Err` only says the entity is absent this frame, and the ECS docs write the early return.
-fn is_query_lookup(expr: &ast::Expr) -> bool {
+fn is_query_lookup(expr: &ast::Expr, uses: &Uses) -> bool {
     let ast::Expr::MethodCallExpr(call) = peel(expr.clone()) else {
         return false;
     };
@@ -626,7 +627,15 @@ fn is_query_lookup(expr: &ast::Expr) -> bool {
     let Some(name) = receiver.path().and_then(|path| path.as_single_name_ref()) else {
         return false;
     };
-    let Some(function) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
+    let looks_up = call
+        .name_ref()
+        .is_some_and(|method| QUERY_LOOKUPS.contains(&method.text()));
+    let Some(function) = call
+        .syntax()
+        .ancestors()
+        .find_map(ast::Fn::cast)
+        .filter(|_| looks_up)
+    else {
         return false;
     };
     function
@@ -638,15 +647,39 @@ fn is_query_lookup(expr: &ast::Expr) -> bool {
                 if ident.name().is_some_and(|param_name| param_name.text() == name.text()))
         })
         .filter_map(|param| param.ty())
-        .any(|ty| {
-            ty.syntax()
-                .descendants()
-                .filter_map(ast::NameRef::cast)
-                .any(|segment| segment.text() == "Query")
+        .any(|ty| is_bevy_query(&ty, uses))
+}
+
+/// The methods of Bevy's `Query` that fail only because the entity is absent or not unique.
+const QUERY_LOOKUPS: [&str; 8] = [
+    "single",
+    "single_mut",
+    "get",
+    "get_mut",
+    "get_many",
+    "get_many_mut",
+    "get_single",
+    "get_single_mut",
+];
+
+/// A type that is `Query<..>`, unless an import shows it is some other crate's (sqlx's).
+fn is_bevy_query(ty: &ast::Type, uses: &Uses) -> bool {
+    ty.syntax()
+        .descendants()
+        .filter_map(ast::Path::cast)
+        .filter(|path| {
+            path.segment()
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| name.text() == "Query")
+        })
+        .any(|path| {
+            uses.resolve(&path).is_none_or(|full| {
+                full.len() < 2 || full.first().is_some_and(|root| root.starts_with("bevy"))
+            })
         })
 }
 
-fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
+fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     const MSG: &str = "this discards the error, so the failure goes unnoticed and its diagnosis is lost; log it, propagate it with `?`, or say in a `lint-allow` why it cannot matter";
     for arm in root.descendants().filter_map(ast::MatchArm::cast) {
         let body = arm.expr().and_then(|body| trivial(&body));
@@ -657,7 +690,7 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .and_then(|matched| matched.expr());
         if ignores_error(arm.pat().as_ref(), "Err")
             && body.is_some_and(|kind| ARM_BODIES.contains(&kind))
-            && !scrutinee.is_some_and(|value| is_query_lookup(&value))
+            && !scrutinee.is_some_and(|value| is_query_lookup(&value, uses))
         {
             cx.at(start(arm.syntax()), SWALLOW_RULE, MSG.into());
         }
@@ -671,7 +704,7 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
             && body.is_some_and(|kind| LET_ELSE_BODIES.contains(&kind))
             && !binding
                 .initializer()
-                .is_some_and(|value| is_query_lookup(&value))
+                .is_some_and(|value| is_query_lookup(&value, uses))
         {
             cx.at(start(binding.syntax()), SWALLOW_RULE, MSG.into());
         }
@@ -685,7 +718,9 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .and_then(|block| trivial(&ast::Expr::BlockExpr(block)));
         if ignores_error(test.pat().as_ref(), "Err")
             && body.is_some_and(|kind| IF_LET_BODIES.contains(&kind))
-            && !test.expr().is_some_and(|value| is_query_lookup(&value))
+            && !test
+                .expr()
+                .is_some_and(|value| is_query_lookup(&value, uses))
         {
             cx.at(start(branch.syntax()), SWALLOW_RULE, MSG.into());
         }

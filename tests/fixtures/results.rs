@@ -122,6 +122,22 @@ fn not_a_param(entity: Entity) {
     let Ok(transform) = query.single() else { return }; //~ swallowed-error
 }
 
+//@ file: src/statements.rs
+use std::fs::remove_file;
+
+fn discards(path: &Path) {
+    remove_file(path).unwrap_or_default(); //~ drop-call-result
+    remove_file(path).unwrap_or(()); //~ drop-call-result
+}
+
+//@ file: src/sqlx_query.rs
+use sqlx::query::Query;
+
+async fn run(query: Query<'_, Sqlite, Args>, pool: Pool) {
+    let Ok(done) = query.execute(&pool).await else { return }; //~ swallowed-error
+    let Ok(row) = query.get(&pool) else { return }; //~ swallowed-error
+}
+
 //@ file: src/clean.rs
 async fn quiet(tx: Sender) -> color_eyre::Result<()> {
     tx.send(1)?;
