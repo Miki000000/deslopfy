@@ -119,7 +119,7 @@ extra-field-words = ["sapisid"]                # more snake_case segments that m
 extra-why-words = ["porque", "pois"]           # reason words of your language
 
 [options.chat-residue]
-extra-phrases = ["aqui está", "claro!"]        # assistant phrases of your language, matched at the start of a comment line
+extra-phrases = ["aqui está", "claro!"]        # assistant phrases of your language, matched at the start of a `//` line (not in docs)
 ```
 
 Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. All options are additive.

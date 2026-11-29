@@ -15,3 +15,6 @@ fn d() {}
 
 // o cache evita ler o disco duas vezes
 fn e() {}
+
+/// Aqui está um exemplo de uso
+fn f() {}

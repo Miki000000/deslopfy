@@ -493,7 +493,7 @@ fn chat_residue(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &[String]) {
         let phrases: Vec<Vec<String>> = builtin
             .iter()
             .map(|phrase| chat_words(phrase))
-            .chain(extra.iter().cloned())
+            .chain(extra.iter().filter(|_| !is_doc).cloned())
             .collect();
         let body = if raw.starts_with("/*") {
             block_text(raw)

@@ -28,7 +28,7 @@ pub struct Options {
     /// built-in English ones (`because`, `since`, ..).
     pub extra_why_words: Vec<String>,
     /// `chat-residue`: assistant phrases in the project's language, added to the built-in
-    /// English ones and matched at the start of a comment line.
+    /// English ones and matched at the start of a `//` comment line, never in docs.
     pub extra_chat_phrases: Vec<String>,
 }
 
