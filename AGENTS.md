@@ -1,0 +1,47 @@
+# AGENTS.md
+
+Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. Run tools through a dev shell that has the toolchain: `nix develop /home/miki/projects/personal/ytmusic-tui -c <cmd>` (there is no flake here).
+
+## Done means green
+
+A change is done only when `.githooks/pre-commit` passes: `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, rustdoc with `-D warnings`, and the dogfood run `cargo run --bin cargo-deslopfy -- deslopfy` with zero findings. Never loosen `Cargo.toml` `[lints]`, `clippy.toml`, `rustfmt.toml` or `deslopfy.toml` to make them pass, and never commit with `--no-verify`.
+
+The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`). Suppress a finding only with `// lint-allow(rule): reason` on the line it is reported on, and only when justified; an allow that suppresses nothing is an error.
+
+## Code policy
+
+- Comments are rare and say only **why**; the how lives in names. When a comment rule fires, delete the comment or rename.
+- No `unwrap`/`expect`/`panic`/indexing/slicing in production code (tests may use `unwrap`/`expect`/`panic`). No `#[allow]`; use `#[expect(lint, reason = "...")]` when truly justified.
+- Errors are the typed `deslopfy::Error`, never `String` or `Box<dyn Error>`; a `map_err` keeps the source.
+- Name numbers with a `const`; pass enums, not bare `true`/`false`.
+- `mod_module_files` is denied: `src/lint.rs` + `src/lint/paths.rs`, never `mod.rs`.
+- Every item reachable from the public API has a doc that says why, not what (`missing_docs` is deny). Use plain `pub` for module-internal items and `pub(crate)` only on methods of public types.
+- No new dependencies unless unavoidable: the set is `ra_ap_syntax` (pinned), `serde`, `serde_json`, `toml`.
+
+## Module map
+
+| File | Responsibility |
+|---|---|
+| `src/main.rs` | the `cargo-deslopfy` binary, one call into `cli::run_with` |
+| `src/cli.rs` | `lint`, `measure`, `rules`, exit codes, `run_with(extra)` |
+| `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the three options |
+| `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
+| `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
+| `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, comment flag; `Tier`, `RuleInfo` |
+| `src/check.rs` | public extension point: `Check` trait, `SourceFile` |
+| `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
+| `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
+| `src/lint/{paths,macros,attrs,flow,types}.rs` | name resolution, macro-body reparse, attributes and test detection, intra-function dataflow, receiver types |
+| `src/lint/{comments,hygiene,blocking,results,policy,security,select_timer,naming,magic,test_rules}.rs` | the rules, grouped by area |
+| `src/testing.rs` | public fixture harness (`check_fixtures`) |
+| `src/error.rs` | `Error` |
+| `tests/fixtures/*.rs` | rule fixtures; `tests/fixtures.rs` runs them; `tests/cli.rs` runs the binary |
+| `examples/custom_rule.rs` | a project's own rule, tested by `cargo test` |
+
+## Adding or changing a rule
+
+1. Write the smallest fixture that fails **first** (`tests/fixtures/<area>.rs`): a missed finding gets a `//~ rule` line, a false positive a line without one. A fixture that does not fail means the bug did not exist.
+2. Add the rule to the table in `src/rules.rs` (tier is provisional and changes there only) and implement it in the area module, called from `Builtin::check` in `src/lint.rs`.
+3. Every message says what is wrong, why it matters and how to fix it, in one line.
+4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
+5. Update the rule table and group section of `README.md`.

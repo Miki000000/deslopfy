@@ -1,0 +1,385 @@
+//! The engine: runs checks over a file, then turns `lint-allow` comments and the config into
+//! the findings that are finally reported.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use ra_ap_syntax::{Edition, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+
+use crate::check::{Check, SourceFile};
+use crate::config::Config;
+use crate::error::Error;
+use crate::rules::{RULES, RuleInfo};
+
+pub mod attrs;
+mod blocking;
+mod comments;
+pub mod flow;
+mod hygiene;
+mod macros;
+mod magic;
+mod naming;
+mod paths;
+mod policy;
+mod project;
+mod results;
+mod security;
+mod select_timer;
+mod test_rules;
+mod types;
+
+pub use paths::Uses;
+pub use project::{CrateFacts, FileFacts, Location, Project, SourceRef};
+
+/// A reason shorter than this is a label, not a justification.
+const MIN_REASON_WORDS: usize = 3;
+
+/// Not in the rule table because it reports on allows themselves, so no allow may name it.
+pub const LINT_ALLOW: &str = "lint-allow";
+
+/// The rules a run knows and which of them are on.
+#[derive(Debug)]
+pub struct Rules<'c> {
+    infos: Vec<RuleInfo>,
+    config: &'c Config,
+}
+
+impl<'c> Rules<'c> {
+    /// The rules of every check, or the name two checks both claim, since a finding could not
+    /// then say whose rule it is.
+    pub fn collect(checks: &[Box<dyn Check>]) -> Result<Vec<RuleInfo>, Error> {
+        let mut infos: Vec<RuleInfo> = Vec::new();
+        for spec in checks.iter().flat_map(|check| check.rules()) {
+            if infos.iter().any(|known| known.name == spec.name) {
+                return Err(Error::Setup(format!(
+                    "rule `{}` is defined by two checks; rename the custom rule",
+                    spec.name
+                )));
+            }
+            infos.push(*spec);
+        }
+        Ok(infos)
+    }
+
+    /// Pairs the rule list with the config that switches them.
+    pub const fn new(infos: Vec<RuleInfo>, config: &'c Config) -> Self {
+        Self { infos, config }
+    }
+
+    /// Every known rule, in the order the checks declared them.
+    pub fn infos(&self) -> &[RuleInfo] {
+        &self.infos
+    }
+
+    /// The rule called `name`, if any check defines it.
+    pub fn find(&self, name: &str) -> Option<&RuleInfo> {
+        self.infos.iter().find(|spec| spec.name == name)
+    }
+
+    /// Whether `name` may appear in `// lint-allow(..)` or on the command line.
+    pub fn is_known(&self, name: &str) -> bool {
+        name == LINT_ALLOW || self.find(name).is_some()
+    }
+
+    /// Whether the config lets findings of `name` through.
+    pub fn is_enabled(&self, name: &str) -> bool {
+        self.config.is_enabled(name)
+    }
+}
+
+/// One finding, positioned for `file:line:column: [rule] message`.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Diag {
+    pub line: usize,
+    pub column: usize,
+    pub rule: &'static str,
+    pub msg: String,
+}
+
+/// Pinned rather than `Edition::CURRENT` so a `ra_ap_syntax` bump cannot change results.
+pub fn parse(text: &str) -> SyntaxNode {
+    ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024).syntax_node()
+}
+
+/// A well-formed `lint-allow`, as `cargo deslopfy measure` lists them.
+pub struct Allow {
+    pub line: usize,
+    pub rule: String,
+    pub reason: String,
+}
+
+pub fn allows(text: &str, rules: &Rules<'_>) -> Vec<Allow> {
+    let findings = Findings::new(text, rules);
+    comment_tokens(&parse(text))
+        .filter_map(|tok| {
+            let (rule, reason) = split_allow(tok.text())?;
+            rules.is_known(rule).then(|| Allow {
+                line: findings.line_of(tok.text_range().start().into()),
+                rule: rule.to_owned(),
+                reason: reason.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn comment_tokens(root: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
+    root.descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::COMMENT)
+}
+
+pub fn is_allow(comment: &str) -> bool {
+    split_allow(comment).is_some()
+}
+
+/// `(rule, reason)` of a `// lint-allow(rule): reason` comment, however malformed the parts.
+fn split_allow(comment: &str) -> Option<(&str, &str)> {
+    let spec = comment
+        .strip_prefix("//")?
+        .trim_start()
+        .strip_prefix("lint-allow(")?;
+    let rule = spec.split(')').next().unwrap_or_default();
+    let reason = spec.split_once("):").map_or("", |(_, rest)| rest.trim());
+    Some((rule, reason))
+}
+
+/// Runs every check on one file and returns the findings that survive `lint-allow` and the config.
+pub fn lint_file(file: &SourceFile<'_>, checks: &[Box<dyn Check>], rules: &Rules<'_>) -> Vec<Diag> {
+    let mut findings = Findings::new(file.text(), rules);
+    findings.collect_allows(file.tree());
+    for check in checks {
+        check.check(file, &mut findings);
+    }
+    findings.finish()
+}
+
+/// The rules shipped with deslopfy, as a [`Check`] so they use the same interface as custom ones.
+#[derive(Debug, Clone, Copy)]
+struct Builtin;
+
+/// The built-in rules, to pass to `cli::run_with`'s test harness or to run next to custom ones.
+#[must_use]
+pub fn builtin() -> Box<dyn Check> {
+    Box::new(Builtin)
+}
+
+impl Check for Builtin {
+    fn rules(&self) -> &'static [RuleInfo] {
+        &RULES
+    }
+
+    fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+        let (root, uses, options) = (file.tree(), file.uses(), file.options());
+        let stem = Path::new(file.path())
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        comments::check(out, root, stem);
+        blocking::check(out, root, uses, file.file_facts());
+        policy::check(out, root, uses, options.suggested_error.as_deref());
+        naming::check(out, root, uses, file.file_facts());
+        magic::check(out, root, uses, &options.exempt_callees);
+        results::check(out, root, uses, file.file_facts());
+        security::check(out, root, &options.extra_field_words);
+        select_timer::check(out, root, uses);
+        hygiene::check(out, root, file.file_facts());
+        test_rules::check(out, root, uses);
+    }
+}
+
+/// A place in a file, for [`Findings::report`]: a byte offset, or the start of a node or token.
+#[derive(Debug, Clone, Copy)]
+pub struct Offset(usize);
+
+impl From<usize> for Offset {
+    fn from(offset: usize) -> Self {
+        Self(offset)
+    }
+}
+
+impl From<TextSize> for Offset {
+    fn from(offset: TextSize) -> Self {
+        Self(offset.into())
+    }
+}
+
+impl From<&SyntaxNode> for Offset {
+    fn from(node: &SyntaxNode) -> Self {
+        node.text_range().start().into()
+    }
+}
+
+impl From<&SyntaxToken> for Offset {
+    fn from(token: &SyntaxToken) -> Self {
+        token.text_range().start().into()
+    }
+}
+
+/// Where checks put what they find in one file. It also owns `lint-allow` and the config, so a
+/// custom rule gets suppression and switching for free by reporting here.
+#[derive(Debug)]
+pub struct Findings<'a> {
+    text: &'a str,
+    line_starts: Vec<usize>,
+    diags: Vec<Diag>,
+    allows: BTreeSet<(usize, &'static str, bool)>,
+    rules: &'a Rules<'a>,
+}
+
+impl<'a> Findings<'a> {
+    pub(crate) fn new(text: &'a str, rules: &'a Rules<'a>) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        Self {
+            text,
+            line_starts,
+            diags: Vec::new(),
+            allows: BTreeSet::new(),
+            rules,
+        }
+    }
+
+    /// Reports `msg` for `rule` at `at`. The message should say what is wrong, why it matters and
+    /// how to fix it, in one line, so the reader needs not open the rule's code.
+    pub fn report(&mut self, at: impl Into<Offset>, rule: &'static str, msg: impl Into<String>) {
+        self.at(at.into().0, rule, msg.into());
+    }
+
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        self.line_starts.partition_point(|&start| start <= offset)
+    }
+
+    pub(crate) fn line_text(&self, line: usize) -> &'a str {
+        let start = self
+            .line_starts
+            .get(line - 1)
+            .copied()
+            .unwrap_or(self.text.len());
+        let end = self
+            .line_starts
+            .get(line)
+            .copied()
+            .unwrap_or(self.text.len());
+        self.text.get(start..end).unwrap_or_default()
+    }
+
+    pub(crate) fn source_before(&self, offset: usize) -> &'a str {
+        self.text.get(..offset).unwrap_or_default()
+    }
+
+    /// A finding for a whole line, placed at its first non-blank character.
+    pub(crate) fn diag(&mut self, line: usize, rule: &'static str, msg: String) {
+        let text = self.line_text(line);
+        let indent = text.len() - text.trim_start().len();
+        self.diags.push(Diag {
+            line,
+            column: indent + 1,
+            rule,
+            msg,
+        });
+    }
+
+    pub(crate) fn at(&mut self, offset: usize, rule: &'static str, msg: String) {
+        let line = self.line_of(offset);
+        let start = self.line_starts.get(line - 1).copied().unwrap_or_default();
+        let column = self
+            .text
+            .get(start..offset)
+            .map_or(1, |before| before.chars().count() + 1);
+        self.diags.push(Diag {
+            line,
+            column,
+            rule,
+            msg,
+        });
+    }
+
+    fn collect_allows(&mut self, root: &SyntaxNode) {
+        for tok in comment_tokens(root).filter(|tok| is_allow(tok.text())) {
+            let offset: usize = tok.text_range().start().into();
+            let trailing = self
+                .source_before(offset)
+                .rsplit('\n')
+                .next()
+                .is_some_and(|before| !before.trim().is_empty());
+            self.allow(self.line_of(offset), tok.text(), trailing);
+        }
+    }
+
+    /// `trailing` is true when code precedes the comment on its line.
+    fn allow(&mut self, line: usize, comment: &str, trailing: bool) {
+        let (rule, reason) = split_allow(comment).unwrap_or_default();
+        let named = self.rules.find(rule).map(|spec| spec.name);
+        match named {
+            Some(name) if reason_is_real(rule, reason) => {
+                self.allows.extend([(line, name, trailing)]);
+            }
+            _ => self.diag(
+                line,
+                LINT_ALLOW,
+                format!(
+                    "expected `// lint-allow(<known rule>): <reason of at least {MIN_REASON_WORDS} words that is not the rule name>`; an allow with no real reason hides a finding unexplained"
+                ),
+            ),
+        }
+    }
+
+    /// The one line an allow covers: its own when trailing; otherwise the next non-blank line
+    /// for rules that report on comments, else the next line of code, skipping blank and
+    /// comment lines so an allow stacked over other comments still reaches the statement.
+    fn covered_line(&self, line: usize, rule: &str, trailing: bool) -> usize {
+        let wants_comment = self
+            .rules
+            .find(rule)
+            .is_some_and(|spec| spec.reports_on_comment);
+        let below = |text: &str| {
+            !text.is_empty()
+                && (wants_comment || !text.starts_with("//") && !text.starts_with("/*"))
+        };
+        if trailing {
+            return line;
+        }
+        (line + 1..=self.line_starts.len())
+            .find(|&next| below(self.line_text(next).trim()))
+            .unwrap_or(line)
+    }
+
+    /// Findings of a rule the config turned off are dropped, and so are allows for it: an allow
+    /// that suppresses nothing is an error, but a rule that is off has nothing to suppress. A
+    /// rule no check declared is never dropped, so a misnamed custom rule is loud, not silent.
+    pub(crate) fn finish(mut self) -> Vec<Diag> {
+        let rules = self.rules;
+        let on = |rule: &str| rules.is_enabled(rule) || rules.find(rule).is_none();
+        let allows: Vec<(usize, usize, &str)> = std::mem::take(&mut self.allows)
+            .into_iter()
+            .filter(|(_, rule, _)| on(rule))
+            .map(|(line, rule, trailing)| (line, self.covered_line(line, rule, trailing), rule))
+            .collect();
+        let covers = |(_, target, rule): &(usize, usize, &str), diag: &Diag| {
+            diag.rule == *rule && diag.line == *target
+        };
+        self.diags
+            .retain(|diag| diag.rule == LINT_ALLOW || on(diag.rule));
+        for allow in &allows {
+            if !self.diags.iter().any(|diag| covers(allow, diag)) {
+                self.diag(
+                    allow.0,
+                    LINT_ALLOW,
+                    format!("`lint-allow({})` suppresses nothing, so it would silently hide a future finding; remove it", allow.2),
+                );
+            }
+        }
+        self.diags.retain(|diag| {
+            diag.rule == LINT_ALLOW || !allows.iter().any(|allow| covers(allow, diag))
+        });
+        self.diags.sort();
+        self.diags.dedup();
+        self.diags
+    }
+}
+
+fn reason_is_real(rule: &str, reason: &str) -> bool {
+    let spelled = |text: &str| text.to_ascii_lowercase().replace('-', " ");
+    reason.split_whitespace().count() >= MIN_REASON_WORDS && spelled(reason) != spelled(rule)
+}

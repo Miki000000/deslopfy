@@ -2,5 +2,81 @@
 name = "deslopfy"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+description = "Deterministic linter for the AI slop and bug-prone choices that rustc and clippy do not catch"
+repository = "https://github.com/Miki000000/deslopfy"
+readme = "README.md"
+keywords = ["lint", "ai", "static-analysis", "linter", "slop"]
+categories = ["development-tools::cargo-plugins"]
+
+[lib]
+name = "deslopfy"
+
+[[bin]]
+name = "cargo-deslopfy"
+path = "src/main.rs"
+
+[[example]]
+name = "custom_rule"
+test = true
 
 [dependencies]
+ra_ap_syntax = "0.0.364"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+unused_import_braces = "warn"
+let_underscore_drop = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_results = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+string_slice = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mod_module_files = "deny"
+clone_on_ref_ptr = "deny"
+rc_buffer = "deny"
+str_to_string = "deny"
+get_unwrap = "deny"
+lossy_float_literal = "deny"
+mem_forget = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+same_name_method = "deny"
+unneeded_field_pattern = "deny"
+verbose_file_reads = "deny"
+if_then_some_else_none = "warn"
+semicolon_outside_block = "warn"
+indexing_slicing = "deny"
+unused_result_ok = "deny"
+map_err_ignore = "deny"
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+wildcard_enum_match_arm = "deny"
+iter_over_hash_type = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
+missing_assert_message = "deny"
+assertions_on_result_states = "deny"
+redundant_test_prefix = "deny"
+tests_outside_test_module = "deny"
+shadow_unrelated = "deny"

@@ -1,0 +1,216 @@
+//! The command line behind `cargo deslopfy`. Exit codes are the contract CI relies on: 0 clean,
+//! 1 findings, 2 a usage or configuration error, so a broken setup never reads as a clean run.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+use std::process::ExitCode;
+
+use crate::check::{Check, SourceFile};
+use crate::config::Config;
+use crate::error::Error;
+use crate::lint::{self, Diag, LINT_ALLOW, Project, Rules, SourceRef};
+use crate::workspace::{self, File};
+
+const EXIT_FINDINGS: u8 = 1;
+const EXIT_USAGE: u8 = 2;
+
+const USAGE: &str =
+    "usage: cargo deslopfy [lint] | cargo deslopfy measure <rule> | cargo deslopfy rules";
+
+enum Command {
+    Lint,
+    Measure(String),
+    Rules,
+    Help,
+}
+
+type Outcome = Result<ExitCode, Error>;
+
+/// Runs the command line with the built-in rules plus `extra`.
+///
+/// The extra checks count as built in for `rules`, `measure`, `deslopfy.toml` and `lint-allow`.
+/// This is how a project ships its own rules: a binary whose `main` is
+/// `run_with(vec![Box::new(MyRules)])`.
+#[must_use]
+pub fn run_with(extra: Vec<Box<dyn Check>>) -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut checks = vec![lint::builtin()];
+    checks.extend(extra);
+    match run(&args, &checks) {
+        Ok(code) => code,
+        Err(error) => fail(&error),
+    }
+}
+
+fn fail(error: &Error) -> ExitCode {
+    // a closed stderr leaves nobody to tell, so the exit code is all that is left
+    writeln!(std::io::stderr(), "deslopfy: {error}").unwrap_or(());
+    ExitCode::from(EXIT_USAGE)
+}
+
+fn parse_args(args: &[String]) -> Result<Command, Error> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] | ["lint"] => Ok(Command::Lint),
+        ["measure", rule] => Ok(Command::Measure((*rule).to_owned())),
+        ["rules"] => Ok(Command::Rules),
+        ["help" | "--help" | "-h"] => Ok(Command::Help),
+        _ => Err(Error::Setup(USAGE.to_owned())),
+    }
+}
+
+fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
+    // cargo hands the subcommand name to the binary as its first argument, so `cargo deslopfy
+    // rules` arrives as `deslopfy rules`
+    let args = args.strip_prefix(&["deslopfy".to_owned()]).unwrap_or(args);
+    let command = parse_args(args)?;
+    let infos = Rules::collect(checks)?;
+    if let Command::Measure(rule) = &command
+        && rule != LINT_ALLOW
+        && !infos.iter().any(|spec| spec.name == rule)
+    {
+        let valid: Vec<&str> = infos
+            .iter()
+            .map(|spec| spec.name)
+            .chain([LINT_ALLOW])
+            .collect();
+        return Err(Error::Setup(format!(
+            "unknown rule `{rule}`\nrules: {}",
+            valid.join(", ")
+        )));
+    }
+    if matches!(command, Command::Help) {
+        writeln!(std::io::stdout(), "{USAGE}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let workspace = workspace::load(Path::new("."))?;
+    let mut config = Config::load(&workspace.root, &infos)?;
+    if let Command::Measure(rule) = &command
+        && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
+    {
+        // sizing a rule is how one decides to turn it on, so it must run while still off
+        config.enable(spec.name);
+    }
+    let rules = Rules::new(infos, &config);
+    if matches!(command, Command::Rules) {
+        return list_rules(&rules);
+    }
+    let files = workspace::exclude(workspace.files, &config.exclude)?;
+    let found = diagnostics(&files, &config, &rules, checks);
+    match command {
+        Command::Measure(rule) => measure(&files, &found, &rules, &rule),
+        Command::Lint | Command::Rules | Command::Help => report(&found, files.len()),
+    }
+}
+
+fn diagnostics(
+    files: &[File],
+    config: &Config,
+    rules: &Rules<'_>,
+    checks: &[Box<dyn Check>],
+) -> Vec<(String, Diag)> {
+    let refs: Vec<SourceRef<'_>> = files
+        .iter()
+        .map(|file| SourceRef {
+            path: &file.path,
+            text: &file.text,
+            location: &file.location,
+        })
+        .collect();
+    let project = Project::build(&refs);
+    refs.iter()
+        .flat_map(|source| {
+            let file = SourceFile::new(source, &project, &config.options);
+            lint::lint_file(&file, checks, rules)
+                .into_iter()
+                .map(|diag| (source.path.to_owned(), diag))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn report(found: &[(String, Diag)], file_count: usize) -> Outcome {
+    let mut out = std::io::stdout().lock();
+    for (path, diag) in found {
+        writeln!(
+            out,
+            "{path}:{}:{}: [{}] {}",
+            diag.line, diag.column, diag.rule, diag.msg
+        )?;
+    }
+    writeln!(
+        out,
+        "deslopfy: {} violation(s) in {file_count} file(s)",
+        found.len()
+    )?;
+    Ok(if found.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_FINDINGS)
+    })
+}
+
+fn list_rules(rules: &Rules<'_>) -> Outcome {
+    let width = rules
+        .infos()
+        .iter()
+        .map(|spec| spec.name.len())
+        .max()
+        .unwrap_or_default();
+    let mut out = std::io::stdout().lock();
+    for spec in rules.infos() {
+        let state = if rules.is_enabled(spec.name) {
+            "on"
+        } else {
+            "off"
+        };
+        writeln!(
+            out,
+            "{:<width$}  {:<7}  {state:<3}  {}",
+            spec.name,
+            spec.tier.label(),
+            spec.summary
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Counts one rule's findings by file and by message, to size a rule before relying on it, then
+/// lists the `lint-allow`s for it, since a rule that is mostly allowed is not really enforced.
+fn measure(files: &[File], found: &[(String, Diag)], rules: &Rules<'_>, rule: &str) -> Outcome {
+    let mut by_file: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_msg: BTreeMap<&str, usize> = BTreeMap::new();
+    for (path, diag) in found.iter().filter(|(_, diag)| diag.rule == rule) {
+        *by_file.entry(path).or_default() += 1;
+        *by_msg.entry(&diag.msg).or_default() += 1;
+    }
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "{rule}: {} finding(s)",
+        by_file.values().sum::<usize>()
+    )?;
+    for (path, count) in &by_file {
+        writeln!(out, "  {count:>4}  {path}")?;
+    }
+    let mut ranked: Vec<(&&str, &usize)> = by_msg.iter().collect();
+    ranked.sort_by(|left, right| right.1.cmp(left.1).then(left.0.cmp(right.0)));
+    for (msg, count) in ranked {
+        writeln!(out, "  {count:>4}  {msg}")?;
+    }
+    let allows: Vec<(&str, lint::Allow)> = files
+        .iter()
+        .flat_map(|file| {
+            lint::allows(&file.text, rules)
+                .into_iter()
+                .map(|allow| (file.path.as_str(), allow))
+        })
+        .filter(|(_, allow)| allow.rule == rule)
+        .collect();
+    writeln!(out, "lint-allow({rule}): {} allow(s)", allows.len())?;
+    for (path, allow) in allows {
+        writeln!(out, "  {path}:{}: {}", allow.line, allow.reason)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}

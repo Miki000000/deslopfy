@@ -1,14 +1,25 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! A deterministic linter for the AI slop and bug-prone choices that rustc and clippy do not
+//! catch: comments that narrate, tests that cannot fail, errors that vanish, blocking calls in
+//! async code. It parses with `ra_ap_syntax` and resolves names through `use` items only, so it
+//! knows no types and every finding is reproducible.
+//!
+//! Most users want the `cargo deslopfy` binary. This library is for projects that add rules of
+//! their own: implement [`Check`], hand it to [`cli::run_with`], and test it with
+//! [`testing::check_fixtures`]. The API is 0.x: [`syntax`] re-exports a pinned `ra_ap_syntax`,
+//! which has no stable API, so updating it can break custom rules.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod check;
+pub mod cli;
+pub mod config;
+mod error;
+mod glob;
+mod lint;
+mod rules;
+pub mod testing;
+mod workspace;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use check::{Check, SourceFile};
+pub use error::Error;
+pub use lint::{CrateFacts, Findings, Offset, Uses, attrs, builtin, flow};
+pub use ra_ap_syntax as syntax;
+pub use rules::{RuleInfo, Tier};
