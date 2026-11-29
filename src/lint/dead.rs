@@ -11,7 +11,6 @@ use super::project::{CrateFacts, FileFacts};
 
 const RULE: &str = "silenced-dead-code";
 const DEAD_CODE: &str = "dead_code";
-const UNUSED_PREFIX: &str = "unused_";
 /// Items whose name rustc does not check for use when it starts with `_`.
 const ITEM_KINDS: [SyntaxKind; 6] = [
     SyntaxKind::FN,
@@ -23,6 +22,25 @@ const ITEM_KINDS: [SyntaxKind; 6] = [
 ];
 /// Items the linker or another language reaches by name, so no Rust code needs to mention them.
 const EXPORTED_ATTRS: [&str; 2] = ["no_mangle", "export_name"];
+/// Attributes that put an item where something outside Rust code looks it up.
+const HIDDEN_ITEM_ATTRS: [&str; 3] = ["used", "link_section", "link_name"];
+
+fn has_attr(node: &SyntaxNode, names: &[&str]) -> bool {
+    attrs::attrs_of(node).any(|attr| {
+        attrs::path_of(&attr)
+            .last()
+            .is_some_and(|last| names.contains(&last.as_str()))
+    })
+}
+
+/// `#[doc(hidden)]`: public only so a macro can reach it.
+fn has_doc_hidden(node: &SyntaxNode) -> bool {
+    attrs::attrs_of(node).any(|attr| {
+        let tokens = attrs::tokens_of(&attr);
+        tokens.iter().any(|tok| tok == "doc") && tokens.iter().any(|tok| tok == "hidden")
+    })
+}
+
 /// The cfg predicates under which an item really is used in some other build.
 const PLATFORM_LEAVES: [&str; 2] = ["unix", "windows"];
 const PLATFORM_KEYS: [&str; 2] = ["feature", "panic"];
@@ -56,6 +74,20 @@ fn exported(node: &SyntaxNode) -> bool {
     })
 }
 
+/// `mod x { include!(..) }`: bindings or protocol code a tool wrote, whose unused parts are not
+/// the author's to delete.
+fn includes_generated_code(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::MODULE
+        && node
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .any(|mac| {
+                mac.path()
+                    .and_then(|path| path.as_single_name_ref())
+                    .is_some_and(|name| name.text() == "include")
+            })
+}
+
 /// A field whose layout or deserialization is fixed by an attribute of its struct, so being
 /// unread is how it is meant to be.
 fn field_is_layout(node: &SyntaxNode) -> bool {
@@ -84,11 +116,24 @@ fn field_is_layout(node: &SyntaxNode) -> bool {
         || has("derive", "Deserialize") && has("serde", "deny_unknown_fields")
 }
 
+/// The lints that say code is unused. Not every `unused_*` does: `unused_must_use` and
+/// `unused_parens` are about how code is written, not whether it is called.
+const UNUSED_LINTS: [&str; 8] = [
+    "unused_imports",
+    "unused_variables",
+    "unused_mut",
+    "unused_assignments",
+    "unused_macros",
+    "unused_macro_rules",
+    "unused_labels",
+    "unused_extern_crates",
+];
+
 /// The first lint of `names` that this rule watches.
 fn watched(names: &[String]) -> Option<&String> {
     names
         .iter()
-        .find(|name| name.as_str() == DEAD_CODE || name.starts_with(UNUSED_PREFIX))
+        .find(|name| name.as_str() == DEAD_CODE || UNUSED_LINTS.contains(&name.as_str()))
 }
 
 fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_>) {
@@ -98,7 +143,11 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
     let Some(target) = attr.syntax().parent() else {
         return;
     };
-    if cx.in_test(&target) || exported(&target) || field_is_layout(&target) {
+    if cx.in_test(&target)
+        || exported(&target)
+        || field_is_layout(&target)
+        || includes_generated_code(&target)
+    {
         return;
     }
     let name = name_of(&target);
@@ -126,15 +175,50 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
             .is_some_and(|facts| facts.prod_refs.contains(known) || facts.test_refs.contains(known))
     });
     let msg = match condition {
-        Some(condition) if !is_platform_condition(&condition) => format!(
-            "`cfg_attr({}, ..)` silences `{lint}` in one build only, so the item is dead in the others; put `#[cfg({})]` on the item itself",
-            condition.join(" "),
-            condition.join(" ")
-        ),
+        Some(condition) if !is_platform_condition(&condition) && !is_always(&condition) => {
+            let holds = condition.concat();
+            format!(
+                "this item is dead whenever `{holds}` holds and the allow hides it there; put `#[cfg({})]` on it",
+                negated(&condition)
+            )
+        }
         Some(_) if referenced => return,
         _ => classify(&target, name.as_deref(), lint, file),
     };
     cx.at(attr.syntax().text_range().start().into(), RULE, msg);
+}
+
+/// `all()` is always true, so an allow under it hides the item in every build.
+fn is_always(condition: &[String]) -> bool {
+    condition == ["all", "(", ")"]
+}
+
+/// `not(condition)`, with `not(not(x))` simplified to `x`.
+fn negated(condition: &[String]) -> String {
+    let inner = condition
+        .strip_prefix(&["not".to_owned(), "(".to_owned()])
+        .and_then(|rest| rest.strip_suffix(&[")".to_owned()]))
+        .filter(|rest| balanced(rest));
+    inner.map_or_else(
+        || format!("not({})", condition.concat()),
+        <[String]>::concat,
+    )
+}
+
+/// Whether the parentheses of `tokens` never close more than they open.
+fn balanced(tokens: &[String]) -> bool {
+    let mut depth = 0_usize;
+    for tok in tokens {
+        match tok.as_str() {
+            "(" => depth += 1,
+            ")" => match depth.checked_sub(1) {
+                Some(rest) => depth = rest,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// The message for an `allow` that stays on a dead or unused thing, by what is true of it: what
@@ -162,8 +246,11 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
         .any(|ancestor| matches!(ancestor.kind(), SyntaxKind::IMPL | SyntaxKind::TRAIT));
     let named_in_production =
         facts.is_some_and(|known_facts| known_facts.prod_refs.contains(known));
-    if named_in_production && is_method {
-        // `x.name()` says nothing of the receiver type, so a method named `push` may be std's.
+    let shares_name = target.kind() == SyntaxKind::FN
+        && facts
+            .is_some_and(|known_facts| known_facts.fn_names.get(known).copied().unwrap_or(0) > 1);
+    if named_in_production && (is_method || shares_name) {
+        // Without types the use found by name may belong to std's `push` or to a same-named twin, so say neither.
         return format!(
             "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
         );
@@ -337,7 +424,17 @@ fn underscored_item(cx: &mut Findings<'_>, item: &SyntaxNode, file: &FileFacts<'
             owner.kind() == SyntaxKind::TRAIT
                 || ast::Impl::cast(owner).is_some_and(|block| block.trait_().is_some())
         });
-    if in_trait || exported(item) || cx.in_test(item) {
+    let foreign_or_hidden = item
+        .ancestors()
+        .any(|ancestor| ancestor.kind() == SyntaxKind::EXTERN_ITEM_LIST)
+        || has_attr(item, &HIDDEN_ITEM_ATTRS)
+        || has_doc_hidden(item);
+    if in_trait
+        || foreign_or_hidden
+        || exported(item)
+        || reachable_from_outside(item, file)
+        || cx.in_test(item)
+    {
         return;
     }
     let bare = name.trim_start_matches('_');

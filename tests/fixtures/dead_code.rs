@@ -71,14 +71,17 @@ fn statements() {
 #[allow(unused_imports)] //~ silenced-dead-code: hides something unused
 use std::fmt::Debug;
 
-#[cfg_attr(test, allow(dead_code))] //~ silenced-dead-code: put `#[cfg(test)]` on the item itself
+#[cfg_attr(test, allow(dead_code))] //~ silenced-dead-code: put `#[cfg(not(test))]` on it
 fn only_in_tests() {}
 
-#[cfg_attr(debug_assertions, allow(dead_code))] //~ silenced-dead-code: put `#[cfg(debug_assertions)]` on the item itself
+#[cfg_attr(debug_assertions, allow(dead_code))] //~ silenced-dead-code: put `#[cfg(not(debug_assertions))]` on it
 fn only_in_debug() {}
 
-#[cfg_attr(all(), allow(dead_code))] //~ silenced-dead-code: put `#[cfg(all ( ))]` on the item itself
+#[cfg_attr(all(), allow(dead_code))] //~ silenced-dead-code: dead item
 fn always() {}
+
+#[cfg_attr(not(test), allow(dead_code))] //~ silenced-dead-code: put `#[cfg(test)]` on it
+fn test_helper() {}
 
 #[cfg_attr(windows, allow(dead_code))] //~ silenced-dead-code: dead item
 fn windows_only_nobody_calls() {}
@@ -102,6 +105,18 @@ mod tests {
     fn helper_in_tests() {}
 }
 
+extern "C" {
+    fn _c_symbol();
+}
+
+#[used]
+static _KEEP: u8 = 1;
+
+#[doc(hidden)]
+pub fn __private_api() {}
+
+pub fn _public_underscore() {}
+
 //@ file: src/api.rs
 #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
 pub fn in_api() {}
@@ -110,7 +125,29 @@ pub fn in_api() {}
 #[allow(dead_code)] //~ silenced-dead-code: dead item
 pub fn hidden() {}
 
+//@ file: src/twins.rs
+#[allow(dead_code)] //~ silenced-dead-code: if it is dead rustc will say so
+fn twin_helper() {}
+
+mod other {
+    fn twin_helper() {}
+
+    pub fn go() {
+        twin_helper();
+    }
+}
+
 //@ file: src/clean.rs
+#[allow(unused_must_use)]
+fn ignores_must_use() {}
+
+#[allow(unused_parens)]
+fn parens() {}
+
+#[allow(dead_code)]
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
 #[allow(unused)]
 fn blanket_is_another_rules_job() {}
 
