@@ -15,7 +15,7 @@ cargo install --git https://github.com/Miki000000/deslopfy
 ```sh
 cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
 cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
-cargo deslopfy rules           # every rule with tier, on/off in this config, and a summary
+cargo deslopfy rules           # every rule with tier, on/off in this config, a summary, and indented `why:`/`fix:` lines
 cargo deslopfy baseline        # record current counts in deslopfy-baseline.toml
 ```
 
@@ -86,6 +86,8 @@ It covers exactly one line: its own when trailing code; otherwise the next line 
 ## Configuration: `deslopfy.toml` (workspace root; absent means defaults)
 
 ```toml
+require-why-and-fix = true  # default; a custom rule with an empty `why` or `fix` is exit 2. `false` allows it
+
 [rules]
 magic-number = "on"          # opt-in rule on
 narrative-comment = "off"    # default rule off; a core rule here is a config error
@@ -105,6 +107,8 @@ extra-why-words = ["porque", "pois"]           # reason words of your language
 
 Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. All options are additive.
 
+`require-why-and-fix` (top-level key, before any table; default `true`) makes every rule added through `run_with` carry a `why` and a `fix`: before linting, a custom rule whose `why` or `fix` is empty or blank stops the run with exit 2, naming the rule. With `false` the empty parts are allowed and left out of the output. Built-in rules always carry both.
+
 ## Baseline
 
 `cargo deslopfy baseline` writes `deslopfy-baseline.toml` (generated, do not edit) with the finding count per file and rule. Afterwards `cargo deslopfy` stays quiet while a count is equal, reports every finding of a (file, rule) pair whose count grew, and fails with a request to regenerate when a count fell, so the debt can only shrink. A renamed file loses its entry and fails closed. Limit: swapping an old finding for a new one in the same file and rule passes.
@@ -117,11 +121,19 @@ Unknown rules, tables or keys are exit 2 with the fix in the message. The intern
 
 Implement `Check`, hand it to `cli::run_with`, and test it with `testing::check_fixtures`; your rules then show up in `rules`, `measure`, `deslopfy.toml` and `lint-allow` like the built-in ones.
 
+Every rule says **what** (the message you pass to `Findings::report`), **why** it matters and **how to fix** it (`RuleInfo::new(name, tier, summary, why, fix)`, one sentence each). A custom finding prints as `what; why; fix` on one line, e.g. ``src/lib.rs:2:5: [println-in-lib] `println!` in a library; a library that prints writes to the caller's stdout, which it cannot silence; return the text or log it so the caller decides``. A rule with an empty `why` or `fix` is exit 2 unless `require-why-and-fix = false`; `testing::check_fixtures` fails the same way, and `check_fixtures_with(dir, checks, Explanations::Optional)` is the opt-out for that setting.
+
 ```rust
 use deslopfy::syntax::ast::{self, AstNode as _};
 use deslopfy::{Check, Findings, RuleInfo, SourceFile, Tier};
 
-static RULES: [RuleInfo; 1] = [RuleInfo::new("println-in-lib", Tier::Default, "`println!` in `src/lib.rs`")];
+static RULES: [RuleInfo; 1] = [RuleInfo::new(
+    "println-in-lib",
+    Tier::Default,
+    "`println!` in `src/lib.rs`; return the text or log it",
+    "a library that prints writes to the caller's stdout, which it cannot silence",
+    "return the text or log it so the caller decides",
+)];
 struct NoPrintln;
 impl Check for NoPrintln {
     fn rules(&self) -> &'static [RuleInfo] { &RULES }

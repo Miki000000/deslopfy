@@ -42,6 +42,10 @@ pub struct RuleInfo {
     pub tier: Tier,
     /// One line, shown by `cargo deslopfy rules`: what it catches, then how to fix it.
     pub summary: &'static str,
+    /// One sentence on why a finding matters, so the reader learns the cost, not just the rule.
+    pub why: &'static str,
+    /// One sentence on how to fix a finding, so the reader needs not open the rule's code.
+    pub fix: &'static str,
     /// True when findings land on a comment, because a `lint-allow` for such a rule has to sit
     /// above the comment instead of above the code below it.
     pub reports_on_comment: bool,
@@ -50,11 +54,19 @@ pub struct RuleInfo {
 impl RuleInfo {
     /// A rule whose findings land on code. Const so a rule table can be a `static`.
     #[must_use]
-    pub const fn new(name: &'static str, tier: Tier, summary: &'static str) -> Self {
+    pub const fn new(
+        name: &'static str,
+        tier: Tier,
+        summary: &'static str,
+        why: &'static str,
+        fix: &'static str,
+    ) -> Self {
         Self {
             name,
             tier,
             summary,
+            why,
+            fix,
             reports_on_comment: false,
         }
     }
@@ -65,10 +77,31 @@ impl RuleInfo {
         self.reports_on_comment = true;
         self
     }
+
+    /// The explanation fields that are empty or blank, in the order a message reads them.
+    pub(crate) fn missing_explanation(&self) -> Vec<&'static str> {
+        [("why", self.why), ("fix", self.fix)]
+            .into_iter()
+            .filter(|(_, text)| text.trim().is_empty())
+            .map(|(field, _)| field)
+            .collect()
+    }
 }
 
-const fn rule(name: &'static str, tier: Tier, summary: &'static str) -> RuleInfo {
-    RuleInfo::new(name, tier, summary)
+const fn rule(
+    name: &'static str,
+    tier: Tier,
+    summary: &'static str,
+    why: &'static str,
+    fix: &'static str,
+) -> RuleInfo {
+    RuleInfo::new(name, tier, summary, why, fix)
+}
+
+/// Whether `name` is in [`RULES`]: built-in messages already carry why and fix, a custom rule's
+/// message says only what, so the two are rendered differently.
+pub fn is_builtin(name: &str) -> bool {
+    RULES.iter().any(|spec| spec.name == name)
 }
 
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
@@ -79,182 +112,252 @@ pub const RULES: [RuleInfo; 35] = [
         "comment-without-why",
         Tier::OptIn,
         "a `//` comment that says what the code does, not why; delete it or keep only the reason",
+        "a comment that restates the code goes stale and hides the reasons that matter",
+        "delete it or keep only the reason",
     )
     .on_comment(),
     rule(
         "redundant-doc",
         Tier::Default,
         "a doc that only repeats the item's name or signature; delete it or state a reason, constraint or unit",
+        "a doc that repeats the name adds noise and no information",
+        "delete it or state a reason, constraint or unit",
     )
     .on_comment(),
     rule(
         "redundant-comment",
         Tier::Default,
         "a comment that restates the code line it annotates; delete it or rename so the code explains itself",
+        "a comment that restates the line goes stale and adds nothing",
+        "delete it or rename so the code explains itself",
     )
     .on_comment(),
     rule(
         "commented-out-code",
         Tier::Default,
         "commented-out code; delete it, version control keeps it",
+        "dead code in comments rots and hides what is live",
+        "delete it, version control keeps it",
     )
     .on_comment(),
     rule(
         "todo-marker",
         Tier::Default,
         "`TODO`/`FIXME`/`XXX`/`HACK` in a comment; finish the work or delete the comment",
+        "a marker records work nobody tracks and is rarely done",
+        "finish the work or delete the comment",
     )
     .on_comment(),
     rule(
         "blocking-in-async",
         Tier::Core,
         "a blocking call inside async code; use the async equivalent or `spawn_blocking`",
+        "a blocking call stalls the executor thread and every task on it",
+        "use the async equivalent or `spawn_blocking`",
     ),
     rule(
         "blocking-fs-probe",
         Tier::Default,
         "a `Path` probe (`exists`, `is_dir`, ..) in async code; use an async fs call or `spawn_blocking`",
+        "a `Path` probe does a blocking syscall that stalls the executor",
+        "use an async fs call or `spawn_blocking`",
     ),
     rule(
         "blocking-transitive",
         Tier::Core,
         "async code calling a crate function that blocks further down; break the chain at its first link",
+        "a blocking call buried in a helper stalls the executor just the same",
+        "break the chain at its first link with an async call or `spawn_blocking`",
     ),
     rule(
         "unanalyzable-macro",
         Tier::Core,
         "a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler`",
+        "arms the linter cannot read are skipped by every async rule",
+        "write arms as `pattern = future => handler`",
     ),
     rule(
         "flattened-error",
         Tier::Default,
         "a `map_err` that turns the error into a string, losing its source; keep the error and add context",
+        "turning the error into a string loses its source and type",
+        "keep the error and add context",
     ),
     rule(
         "opaque-error-type",
         Tier::OptIn,
         "`Box<dyn Error>` or `Result<_, String>`; use a typed error so callers can match on it",
+        "an opaque error leaves callers unable to tell failures apart",
+        "use a typed error so callers can match on it",
     ),
     rule(
         "unresolved-glob",
         Tier::Core,
         "a glob import of a std module the linter cannot resolve; import the names you use",
+        "a glob hides which names are in scope, so the linter cannot resolve them",
+        "import the names you use",
     ),
     rule(
         "short-ident",
         Tier::OptIn,
         "a one-letter binding; name it for what the value is",
+        "a one-letter name says nothing about what the value is",
+        "name it for what the value is",
     ),
     rule(
         "bool-literal-arg",
         Tier::Default,
         "`true`/`false` passed to a crate function; take an enum instead",
+        "a bare bool at the call site does not say what it switches",
+        "take an enum instead",
     ),
     rule(
         "magic-number",
         Tier::OptIn,
         "a numeric literal with no name; extract a `const` named for its meaning",
+        "a bare number does not say what it means or where else it must change",
+        "extract a `const` named for its meaning",
     ),
     rule(
         "drop-call-result",
         Tier::Core,
         "a `Result` dropped on purpose (`drop(call)`, `let _ = call`); propagate, log or handle it",
+        "a dropped `Result` hides a failure nobody sees",
+        "propagate, log or handle it",
     ),
     rule(
         "swallowed-error",
         Tier::Core,
         "an error discarded without a log (`Err(_) => {}`); log it, propagate it or justify it",
+        "a discarded error leaves no trace when the code misbehaves",
+        "log it, propagate it or justify it",
     ),
     rule(
         "result-to-default",
         Tier::Core,
         "`.ok()`/`.unwrap_or_default()` on a fallible call in production code; handle the error",
+        "turning a failure into a default makes it look like a valid value",
+        "handle the error",
     ),
     rule(
         "test-without-assertion",
         Tier::Core,
         "a test with no point where it can fail; assert something or delete it",
+        "a test that cannot fail proves nothing",
+        "assert something or delete it",
     ),
     rule(
         "deferral-phrase",
         Tier::Default,
         "wording that announces unfinished work (a stub or placeholder note); finish it or delete it",
+        "wording that announces unfinished work leaves a gap nobody tracks",
+        "finish it or delete it",
     )
     .on_comment(),
     rule(
         "narrative-comment",
         Tier::Default,
         "a comment narrating an edit (\"now uses\", \"previously\"); delete it, git has the history",
+        "a comment that narrates an edit is history the code does not need",
+        "delete it, git has the history",
     )
     .on_comment(),
     rule(
         "blanket-expect",
         Tier::Default,
         "`#![allow]` or an allow/expect of a whole lint group; use `#[expect(lint, reason = ..)]` on the item",
+        "a blanket allow silences lints far beyond the code that needs it",
+        "use `#[expect(lint, reason = ..)]` on the item",
     ),
     rule(
         "version-suffix-ident",
         Tier::Default,
         "`foo_v2`/`foo_old` defined beside `foo`; keep one version",
+        "two versions side by side leave callers guessing which is live",
+        "keep one version",
     ),
     rule(
         "const-named-after-value",
         Tier::OptIn,
         "a const whose name spells its value (`PADDING_3`); name it for what it means",
+        "a name that spells the value says nothing about its meaning",
+        "name it for what it means",
     ),
     rule(
         "unused-underscore-param",
         Tier::Default,
         "a `_x` parameter of a free function or inherent method; remove it from the signature and callers",
+        "an unused parameter misleads callers about what the function needs",
+        "remove it from the signature and callers",
     ),
     rule(
         "test-cannot-fail",
         Tier::Core,
         "a test that can return before its asserts or assert only conditionally; make every path assert or panic",
+        "a path that skips the asserts lets the test pass without checking anything",
+        "make every path assert or panic",
     ),
     rule(
         "tautological-assert",
         Tier::Core,
         "an assert comparing a value with itself; compare with an independently known value",
+        "an assert comparing a value with itself always passes",
+        "compare with an independently known value",
     ),
     rule(
         "assert-in-detached-task",
         Tier::Core,
         "an assert in a spawned task whose handle is never joined; join it and assert in the test",
+        "a panic in an unjoined task never fails the test",
+        "join it and assert in the test",
     ),
     rule(
         "masked-test-failure",
         Tier::Core,
         "an assert where an `unwrap_or*` fallback equals the expected value; use `.expect(..)`",
+        "the fallback equals the expected value, so a failure passes the assert",
+        "use `.expect(..)`",
     ),
     rule(
         "cfg-test-in-production",
         Tier::Default,
         "`cfg!(test)` or `#[cfg(not(test))]` in production code; inject the difference instead",
+        "production code that branches on test differs from what the tests run",
+        "inject the difference instead",
     ),
     rule(
         "fixed-temp-path",
         Tier::Core,
         "a fixed temp path in a test; use a unique per-test directory",
+        "a fixed path makes parallel tests and reruns collide",
+        "use a unique per-test directory",
     ),
     rule(
         "secret-in-debug",
         Tier::Default,
         "a secret-named field under derived `Debug`; implement `Debug` by hand or use a secret type",
+        "derived `Debug` prints the secret into logs and panics",
+        "implement `Debug` by hand or use a secret type",
     ),
     rule(
         "select-timer-reset",
         Tier::Default,
         "a timer built inside a `select!` arm in a loop restarts every pass; create it before the loop",
+        "the timer restarts on every pass, so it never fires while other arms are busy",
+        "create it before the loop",
     ),
     rule(
         "select-cancel-unsafe",
         Tier::Core,
         "a non-cancel-safe read or write in a `select!` arm in a loop loses data when another arm wins; use a task or a cancel-safe call",
+        "when another arm wins, the read or write is cancelled halfway and data is lost",
+        "use a task or a cancel-safe call",
     ),
     rule(
         "sql-format",
         Tier::Default,
         "SQL built with `format!` interpolation; bind parameters instead",
+        "interpolated values open the query to SQL injection",
+        "bind parameters instead",
     ),
 ];

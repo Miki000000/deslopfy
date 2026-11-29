@@ -9,7 +9,7 @@ use ra_ap_syntax::{Edition, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, 
 use crate::check::{Check, SourceFile};
 use crate::config::Config;
 use crate::error::Error;
-use crate::rules::{RULES, RuleInfo};
+use crate::rules::{RULES, RuleInfo, is_builtin};
 
 pub mod attrs;
 mod blocking;
@@ -403,6 +403,11 @@ impl<'a> Findings<'a> {
         self.diags.retain(|diag| {
             diag.rule == LINT_ALLOW || !allows.iter().any(|allow| covers(allow, diag))
         });
+        for diag in &mut self.diags {
+            if let Some(spec) = rules.find(diag.rule).filter(|spec| !is_builtin(spec.name)) {
+                diag.msg = explained(&diag.msg, spec);
+            }
+        }
         self.diags.sort();
         self.diags.dedup();
         self.diags
@@ -412,4 +417,15 @@ impl<'a> Findings<'a> {
 fn reason_is_real(rule: &str, reason: &str) -> bool {
     let spelled = |text: &str| text.to_ascii_lowercase().replace('-', " ");
     reason.split_whitespace().count() >= MIN_REASON_WORDS && spelled(reason) != spelled(rule)
+}
+
+/// `what; why; fix` on one line, leaving out the parts a rule left blank under
+/// `require-why-and-fix = false`.
+fn explained(what: &str, spec: &RuleInfo) -> String {
+    [what, spec.why, spec.fix]
+        .map(str::trim)
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
 }

@@ -27,7 +27,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the three options |
 | `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
 | `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
-| `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, comment flag; `Tier`, `RuleInfo` |
+| `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, `why`, `fix`, comment flag; `Tier`, `RuleInfo` |
 | `src/check.rs` | public extension point: `Check` trait, `SourceFile` |
 | `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
 | `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
@@ -42,6 +42,6 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 
 1. Write the smallest fixture that fails **first** (`tests/fixtures/<area>.rs`): a missed finding gets a `//~ rule` line, a false positive a line without one. A fixture that does not fail means the bug did not exist.
 2. Add the rule to the table in `src/rules.rs` (tier is provisional and changes there only) and implement it in the area module, called from `Builtin::check` in `src/lint.rs`.
-3. Every message says what is wrong, why it matters and how to fix it, in one line.
+3. Every message says what is wrong, why it matters and how to fix it, in one line; the table entry repeats the why and the fix as separate sentences (`RuleInfo::why`/`fix`), which custom rules must also fill (`require-why-and-fix`).
 4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
 5. Update the rule table and group section of `README.md`.

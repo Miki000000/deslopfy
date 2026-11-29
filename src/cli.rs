@@ -88,6 +88,7 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
     }
     let workspace = workspace::load(Path::new("."))?;
     let mut config = Config::load(&workspace.root, &infos)?;
+    config.check_explanations(&infos)?;
     if let Command::Measure(rule) = &command
         && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
     {
@@ -201,6 +202,11 @@ fn list_rules(rules: &Rules<'_>) -> Outcome {
             spec.tier.label(),
             spec.summary
         )?;
+        for (label, text) in [("why", spec.why), ("fix", spec.fix)] {
+            if !text.trim().is_empty() {
+                writeln!(out, "{:<width$}  {label}: {}", "", text.trim())?;
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

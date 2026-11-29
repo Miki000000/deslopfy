@@ -15,6 +15,8 @@ static RULES: [RuleInfo; 1] = [RuleInfo::new(
     RULE,
     Tier::Default,
     "`println!` in `src/lib.rs`; return the text or log it so the caller decides",
+    "a library that prints writes to the caller's stdout, which it cannot silence",
+    "return the text or log it so the caller decides",
 )];
 
 struct NoPrintlnInLib;
@@ -34,11 +36,7 @@ impl Check for NoPrintlnInLib {
                 .and_then(|path| path.segment())
                 .and_then(|segment| segment.name_ref());
             if name.is_some_and(|name| name.text() == "println") {
-                out.report(
-                    mac.syntax(),
-                    RULE,
-                    "`println!` in a library writes to the caller's stdout, which it cannot silence; return the text or log it",
-                );
+                out.report(mac.syntax(), RULE, "`println!` in a library");
             }
         }
     }

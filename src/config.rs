@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::rules::{RuleInfo, Tier};
+use crate::rules::{RuleInfo, Tier, is_builtin};
 
 /// The file name looked up at the workspace root.
 pub const FILE_NAME: &str = "deslopfy.toml";
@@ -37,6 +37,7 @@ pub struct Config {
     pub exclude: Vec<String>,
     /// Rule options; read by the rules through [`crate::SourceFile::options`].
     pub options: Options,
+    explanations_optional: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -52,6 +53,8 @@ struct Raw {
     rules: BTreeMap<String, Switch>,
     paths: RawPaths,
     options: RawOptions,
+    #[serde(rename = "require-why-and-fix")]
+    require_why_and_fix: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -150,7 +153,31 @@ impl Config {
             extra_field_words: raw.options.secret_in_debug.extra_field_words,
             extra_why_words: raw.options.comment_without_why.extra_why_words,
         };
+        config.explanations_optional = raw.require_why_and_fix == Some(false);
         Ok(config)
+    }
+
+    /// Fails when `require-why-and-fix` is on (the default) and a rule outside the built-in
+    /// table lacks a `why` or `fix`, so a custom rule cannot ship a finding that only says what.
+    ///
+    /// # Errors
+    ///
+    /// The first such rule, named, with the fields to fill or the key to switch off.
+    pub fn check_explanations(&self, rules: &[RuleInfo]) -> Result<(), Error> {
+        if self.explanations_optional {
+            return Ok(());
+        }
+        for spec in rules.iter().filter(|spec| !is_builtin(spec.name)) {
+            let missing = spec.missing_explanation();
+            if !missing.is_empty() {
+                return Err(Error::Setup(format!(
+                    "custom rule `{}` is missing {}; fill them in its `RuleInfo` (why it matters, how to fix), or set `require-why-and-fix = false` in {FILE_NAME}",
+                    spec.name,
+                    missing.join(" and "),
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether findings of `rule` are reported.

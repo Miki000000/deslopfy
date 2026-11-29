@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
     /// A cargo package in a temp directory only this test uses, removed on drop.
@@ -42,6 +42,21 @@ mod tests {
                 .current_dir(&self.dir)
                 .output()
                 .expect("cargo-deslopfy runs")
+        }
+
+        /// Runs a built example binary, which is `cargo-deslopfy` plus one custom check.
+        fn run_example(&self, example: &str, args: &[&str]) -> Output {
+            let bin = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"));
+            Command::new(
+                bin.parent()
+                    .expect("the binary is in a directory")
+                    .join("examples")
+                    .join(example),
+            )
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("the example runs")
         }
     }
 
@@ -437,6 +452,63 @@ mod tests {
             project.run(&[]).status.code(),
             Some(0),
             "clean after regenerating"
+        );
+    }
+
+    #[test]
+    fn a_custom_rule_without_why_and_fix_exits_2_naming_the_rule_and_the_key() {
+        let project = Project::new("unexplained", &[("src/lib.rs", "pub fn first() {}\n")]);
+        let output = project.run_example("unexplained_rule", &[]);
+        assert_eq!(output.status.code(), Some(2), "setup error");
+        let message = stderr(&output);
+        assert!(
+            message.contains("`every-file` is missing why and fix")
+                && message.contains("require-why-and-fix = false"),
+            "names the rule, the fields and the switch: {message}"
+        );
+    }
+
+    #[test]
+    fn require_why_and_fix_false_lets_a_bare_rule_run_and_omits_the_empty_parts() {
+        let project = Project::new(
+            "unexplained_optional",
+            &[
+                ("src/lib.rs", "pub fn first() {}\n"),
+                ("deslopfy.toml", "require-why-and-fix = false\n"),
+            ],
+        );
+        let output = project.run_example("unexplained_rule", &[]);
+        assert_eq!(output.status.code(), Some(1), "the finding is reported");
+        assert!(
+            stdout(&output).contains("src/lib.rs:1:1: [every-file] a file\n"),
+            "only the what: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn a_custom_finding_renders_what_why_fix_on_one_line() {
+        let project = Project::new(
+            "explained",
+            &[("src/lib.rs", "pub fn noisy() {\n    println!(\"hi\");\n}\n")],
+        );
+        let output = project.run_example("custom_rule", &[]);
+        assert_eq!(output.status.code(), Some(1), "the finding is reported");
+        assert!(
+            stdout(&output).contains("src/lib.rs:2:5: [println-in-lib] `println!` in a library; a library that prints writes to the caller's stdout, which it cannot silence; return the text or log it so the caller decides\n"),
+            "what; why; fix: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn rules_lists_why_and_fix_under_each_rule() {
+        let project = Project::new("rules_why_fix", &[("src/lib.rs", "")]);
+        let listing = stdout(&project.run_example("custom_rule", &["rules"]));
+        assert!(
+            listing.contains("  why: a library that prints writes to the caller's stdout")
+                && listing.contains("  fix: return the text or log it so the caller decides"),
+            "why and fix are listed: {listing}"
         );
     }
 }

@@ -194,13 +194,35 @@ fn clean_case_missing(fixtures: &[Fixture], rule: &str) -> bool {
         })
 }
 
+/// Whether the harness demands a `why` and a `fix` on every rule it tests; mirrors
+/// `require-why-and-fix` in `deslopfy.toml`, so a project that turned that off says so here too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Explanations {
+    /// An empty `why` or `fix` is a problem; the default of [`check_fixtures`].
+    Required,
+    /// Empty `why` and `fix` are allowed.
+    Optional,
+}
+
 /// Runs every fixture in `dir` against `checks` and returns the problems, empty when all pass.
 ///
-/// Problems are findings that were not expected, expected findings that did not come, and rules
-/// of `checks` that lack a failing or a clean case. A test asserts the result is empty, so the
-/// report lists everything wrong at once.
+/// Problems are findings that were not expected, expected findings that did not come, rules
+/// of `checks` that lack a failing or a clean case, and rules with an empty `why` or `fix`. A
+/// test asserts the result is empty, so the report lists everything wrong at once. Use
+/// [`check_fixtures_with`] with [`Explanations::Optional`] when the project sets
+/// `require-why-and-fix = false`.
 #[must_use]
 pub fn check_fixtures(dir: &Path, checks: &[Box<dyn Check>]) -> Vec<String> {
+    check_fixtures_with(dir, checks, Explanations::Required)
+}
+
+/// [`check_fixtures`] with the explanation requirement chosen by the caller.
+#[must_use]
+pub fn check_fixtures_with(
+    dir: &Path,
+    checks: &[Box<dyn Check>],
+    explanations: Explanations,
+) -> Vec<String> {
     let fixtures = match read_fixtures(dir) {
         Ok(fixtures) if fixtures.is_empty() => {
             return vec![format!("no fixtures found in {}", dir.display())];
@@ -217,6 +239,14 @@ pub fn check_fixtures(dir: &Path, checks: &[Box<dyn Check>]) -> Vec<String> {
         Err(error) => return vec![error.to_string()],
     };
     for spec in &infos {
+        let missing = spec.missing_explanation();
+        if explanations == Explanations::Required && !missing.is_empty() {
+            problems.push(format!(
+                "rule `{}` is missing {}: fill them in its `RuleInfo` (why it matters, how to fix)",
+                spec.name,
+                missing.join(" and ")
+            ));
+        }
         if failing_case_missing(&fixtures, spec.name) {
             problems.push(format!(
                 "rule `{}` has no failing case: add a `//~ {}` line",
