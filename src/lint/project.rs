@@ -130,6 +130,9 @@ pub struct CrateFacts {
     pub(crate) fn_names: BTreeMap<String, usize>,
     /// Functions named as a value (passed, stored, returned) rather than called.
     pub(crate) value_names: BTreeSet<String>,
+    /// Each string literal written in a test function, with the tests that write it, so a
+    /// temp-dir name used by one test only can be told from one shared by several.
+    pub(crate) test_literals: BTreeMap<String, BTreeSet<String>>,
     /// Names of functions and methods declared `-> !`, which never hand control back.
     pub(crate) diverging_fns: BTreeSet<String>,
     pub(crate) modules: BTreeSet<String>,
@@ -386,7 +389,33 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
     record_values(facts, root);
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
+        record_test_literals(facts, file, &function);
     }
+}
+
+fn record_test_literals(facts: &mut CrateFacts, file: &SourceRef<'_>, function: &ast::Fn) {
+    let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
+    let Some(name) = function.name() else { return };
+    if !(in_tests_dir || super::attrs::in_test(function.syntax())) {
+        return;
+    }
+    let test = format!("{}::{}", file.path, name.text());
+    for literal in string_tokens(function.syntax()) {
+        facts
+            .test_literals
+            .entry(literal)
+            .or_default()
+            .extend([test.clone()]);
+    }
+}
+
+/// The text of every string token under `node`, including the ones inside macro arguments.
+pub fn string_tokens(node: &SyntaxNode) -> Vec<String> {
+    node.descendants_with_tokens()
+        .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::STRING)
+        .map(|tok| tok.text().to_owned())
+        .collect()
 }
 
 /// Needs every type of the crate known, so it runs after `collect_items` of all files.

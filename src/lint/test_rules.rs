@@ -9,6 +9,7 @@ use super::attrs;
 use super::flow;
 use super::macros::{self, Body};
 use super::paths::Uses;
+use super::project::{CrateFacts, FileFacts, string_tokens};
 use super::results::trivial;
 
 const SPAWNS: [&str; 3] = ["spawn", "spawn_blocking", "spawn_local"];
@@ -28,9 +29,10 @@ const DEFAULT_LIKE: [&str; 9] = [
     "Default::default()",
 ];
 const CANNOT_FAIL_MSG: &str = "this can leave the test early or skip its assertions and still pass, so broken code goes unnoticed; use `let .. else { panic!(\"..\") }` or `.expect(\"..\")` (both allowed in tests) and assert in every branch";
+const ONE_TEST_TMP_MSG: &str = "a fixed name under the temp dir persists between runs, so a run that died leaves stale state behind and a /tmp shared between users fails with EACCES; use a directory unique per run (`tempfile`)";
 const TMP_MSG: &str = "a fixed path under the temp dir is shared by every test and run, and `process::id()` is the same for all tests of one binary, so parallel tests race; use `tempfile`, or a directory named for this test plus `process::id()`, removed in a `Drop` guard";
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
         if let (true, Some(body)) = (is_test_fn(&function), function.body()) {
             cannot_fail(cx, &body);
@@ -44,7 +46,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
         detached_assertion(cx, &call);
     }
     cfg_in_production(cx, root);
-    fixed_temp_paths(cx, root, uses);
+    fixed_temp_paths(cx, root, uses, file.facts);
 }
 
 fn start(node: &SyntaxNode) -> usize {
@@ -594,18 +596,80 @@ fn shares_temp_dir(method: &ast::MethodCallExpr, uses: &Uses) -> bool {
         && !named.contains("module_path")
 }
 
-fn fixed_temp_paths(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+/// Whether the path is built from something that differs on every call, so no two runs or
+/// tests can meet on it. `process::id()` is not one: every test of a binary shares it.
+fn varies_per_call(arg: &ast::Expr) -> bool {
+    const MARKERS: [&str; 9] = [
+        "Uuid",
+        "new_v4",
+        "as_nanos",
+        "SystemTime",
+        "Instant",
+        "fetch_add",
+        "tempfile",
+        "TempDir",
+        "NamedTempFile",
+    ];
+    let mut texts = vec![arg.syntax().text().to_string()];
+    let written = texts.first().cloned().unwrap_or_default();
+    for word in written
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+    {
+        if let Some(init) = flow::init_before(word, arg.syntax()) {
+            texts.push(init.syntax().text().to_string());
+        }
+    }
+    texts
+        .iter()
+        .any(|text| MARKERS.iter().any(|marker| text.contains(marker)))
+}
+
+/// The message that is true of this name: shared by several tests, or only persisting.
+fn temp_message(args: &[ast::Expr], facts: Option<&CrateFacts>) -> &'static str {
+    let literals: Vec<String> = args
+        .iter()
+        .flat_map(|arg| string_tokens(arg.syntax()))
+        .collect();
+    let shared = |literal: &String| {
+        facts.is_none_or(|facts| {
+            facts
+                .test_literals
+                .get(literal)
+                .is_none_or(|tests| tests.len() > 1)
+        })
+    };
+    if literals.is_empty() || literals.iter().any(shared) {
+        TMP_MSG
+    } else {
+        ONE_TEST_TMP_MSG
+    }
+}
+
+fn fixed_temp_paths(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: Option<&CrateFacts>,
+) {
     let test_file = cx.is_test_file();
     for call in root
         .descendants()
         .filter_map(ast::CallExpr::cast)
         .filter(|call| test_file || attrs::in_test(call.syntax()))
     {
-        let literal = call
+        let args: Vec<ast::Expr> = call
             .arg_list()
-            .is_some_and(|list| list.args().any(|arg| names_tmp(&arg, call.syntax())));
-        if literal && touches_filesystem(&call, uses) {
-            cx.at(start(call.syntax()), "fixed-temp-path", TMP_MSG.into());
+            .into_iter()
+            .flat_map(|list| list.args())
+            .collect();
+        let literal = args.iter().any(|arg| names_tmp(arg, call.syntax()));
+        if literal && !args.iter().any(varies_per_call) && touches_filesystem(&call, uses) {
+            cx.at(
+                start(call.syntax()),
+                "fixed-temp-path",
+                temp_message(&args, facts).into(),
+            );
         }
     }
     for method in root
@@ -614,15 +678,19 @@ fn fixed_temp_paths(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
         .filter(|method| test_file || attrs::in_test(method.syntax()))
     {
         let name = method_name(&method);
+        let args: Vec<ast::Expr> = method
+            .arg_list()
+            .into_iter()
+            .flat_map(|list| list.args())
+            .collect();
         let literal = name.as_deref() == Some("open")
-            && method
-                .arg_list()
-                .is_some_and(|list| list.args().any(|arg| names_tmp(&arg, method.syntax())));
-        if literal || name.as_deref() == Some("join") && shares_temp_dir(&method, uses) {
+            && args.iter().any(|arg| names_tmp(arg, method.syntax()));
+        let shared = name.as_deref() == Some("join") && shares_temp_dir(&method, uses);
+        if (literal || shared) && !args.iter().any(varies_per_call) {
             let at = method
                 .name_ref()
                 .map_or_else(|| start(method.syntax()), |tok| start(tok.syntax()));
-            cx.at(at, "fixed-temp-path", TMP_MSG.into());
+            cx.at(at, "fixed-temp-path", temp_message(&args, facts).into());
         }
     }
 }

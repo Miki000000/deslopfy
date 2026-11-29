@@ -97,6 +97,16 @@ fn writes_to_tmp() {
 
 //@ file: src/clean.rs
 #[test]
+fn unique_temp_names() {
+    let a = std::env::temp_dir().join(format!("lrclib-{}", Uuid::new_v4()));
+    let unique = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let b = std::env::temp_dir().join(format!("lrclib-{}-{unique}.sqlite3", std::process::id()));
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let c = std::env::temp_dir().join(format!("lrclib-{n}"));
+    std::fs::write(format!("/tmp/job-{}", Uuid::new_v4()), b"x").expect("writes");
+}
+
+#[test]
 fn returns_an_error() -> Result<(), Failure> {
     if bad() {
         return Err(Failure);
