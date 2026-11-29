@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed (breaking)
+- `swallowed-error`, `drop-call-result`, `blocking-in-async` and `blocking-transitive` moved from core to default: `[rules] name = "off"` now turns them off.
+- `result-to-default` keeps only real defaults (`unwrap_or*`, `map_or*`, also after `.ok()`). An `.ok()` that keeps the `Option` is now reported by `swallowed-error`, and `x.ok();` as a statement by `drop-call-result`; move any `lint-allow(result-to-default)` on those lines to the new rule.
+
+### Added
+- `partial-cmp-unwrap` (opt-in): `partial_cmp(..)` with `unwrap`/`expect` or a constant fallback inside a `sort_by`, `max_by`-style comparator; use `total_cmp` or `cmp`.
+
+### Fixed
+- `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `panic!`, a `-> !` function).
+- `result-to-default` and the `.ok()` check skip `benches/` and `build.rs`.
+- `drop-call-result` no longer reads `collect()` into a `Vec` as a `Result`.
+- `fixed-temp-path` skips names that differ on every call (`Uuid`, nanos, a counter, `tempfile`) and gives a truthful message for a name used by a single test.
+- `swallowed-error` skips lookups on a Bevy `Query` parameter (`query.single()`, `query.get_mut(e)`).
+- `blocking-in-async` and `blocking-transitive` skip an async `main` before its first `.await` or spawn.
+- `test-without-assertion` follows a crate helper that can itself fail.
+
 ## 0.2.0
 
 ### Changed (breaking)
