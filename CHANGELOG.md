@@ -15,6 +15,7 @@
 - `partial-cmp-unwrap` (opt-in): `partial_cmp(..)` with `unwrap`/`expect` or a constant fallback inside a `sort_by`, `max_by`-style comparator; use `total_cmp` or `cmp`.
 
 ### Fixed
+- `placeholder-literal` no longer reads UI hints such as "Insert text here" as placeholders: `insert … here` counts only as one word (`insert-key-here`) or inside `<>`.
 - `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it (`lint-allow(placeholder-literal)` is not deferred work).
 - `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `process::abort`, `panic!`, a `-> !` function).
 - `result-to-default` and the `.ok()` check skip `benches/` and `build.rs` outside `src/` (`src/build.rs` and `src/cmd/build.rs` are still linted).

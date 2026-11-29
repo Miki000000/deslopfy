@@ -310,6 +310,8 @@ const RESERVED_HOSTS: [&str; 3] = [
     "example.org", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
     "example.net", // lint-allow(placeholder-literal): the detector must spell the hosts it looks for
 ];
+const INSERT: &str = "insert";
+const ANGLE_INSERT: &str = "<insert";
 const ANGLE_YOUR: &str = "<your";
 const YOUR: &str = "your";
 const HERE_ENDINGS: [&str; 2] = ["_here", "-here"];
@@ -328,24 +330,33 @@ fn contains_phrase(text: &str, phrase: &str) -> bool {
 fn is_placeholder_text(text: &str) -> bool {
     let lower = text.to_lowercase();
     // Because "Enter your password here" is a sentence for the user, only a single word counts.
-    let your_here = lower.split_whitespace().any(|word| {
-        word.match_indices(YOUR).any(|(at, found)| {
-            word.get(at + found.len()..).is_some_and(|rest| {
-                rest.starts_with(['_', '-']) && HERE_ENDINGS.iter().any(|end| rest.contains(end))
+    let one_word = |start: &str| {
+        lower.split_whitespace().any(|word| {
+            word.match_indices(start).any(|(at, found)| {
+                word.get(at + found.len()..).is_some_and(|rest| {
+                    rest.starts_with(['_', '-'])
+                        && HERE_ENDINGS.iter().any(|end| rest.contains(end))
+                })
             })
         })
-    });
-    let angle = lower.match_indices(ANGLE_YOUR).any(|(at, found)| {
-        lower
-            .get(at + found.len()..)
-            .is_some_and(|rest| rest.starts_with(SEPARATORS))
-    });
-    let insert_here = lower
-        .split_once("insert ")
-        .is_some_and(|(_, rest)| rest.contains(" here"));
+    };
+    let angle = |start: &str, ending: &str| {
+        lower.match_indices(start).any(|(at, found)| {
+            lower.get(at + found.len()..).is_some_and(|rest| {
+                rest.starts_with(SEPARATORS)
+                    && rest
+                        .split('>')
+                        .next()
+                        .is_some_and(|inside| inside.contains(ending))
+            })
+        })
+    };
+    let your_here = one_word(YOUR) || one_word(INSERT);
+    let inserted = angle(ANGLE_INSERT, "here");
+    let angled = angle(ANGLE_YOUR, "");
     your_here
-        || angle
-        || insert_here
+        || angled
+        || inserted
         || WHOLE_STRING_PHRASES.contains(&lower.trim())
         || PLACEHOLDER_PHRASES
             .iter()

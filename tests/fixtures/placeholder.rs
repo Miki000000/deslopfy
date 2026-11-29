@@ -6,7 +6,9 @@ const PASS: &str = "changeme"; //~ placeholder-literal: placeholder text
 const OTHER: &str = "Change-Me"; //~ placeholder-literal
 const SECRET: &str = "Your_Secret_Here"; //~ placeholder-literal
 const NOTE: &str = "Replace this"; //~ placeholder-literal
-const FILL: &str = "insert your key here"; //~ placeholder-literal
+const FILL: &str = "insert-your-key-here"; //~ placeholder-literal
+const FILL2: &str = "INSERT_TOKEN_HERE"; //~ placeholder-literal
+const FILL3: &str = "<insert api key here>"; //~ placeholder-literal
 const TEXT: &str = "Lorem ipsum dolor"; //~ placeholder-literal
 const URL: &str = "https://example.com"; //~ placeholder-literal: reserved example host
 const API: &str = "https://api.example.org/v1?x=1"; //~ placeholder-literal: reserved example host
@@ -31,6 +33,8 @@ struct Args {
 struct Cli;
 
 //@ file: src/clean.rs
+const HINT: &str = "Insert text here";
+const HINT2: &str = "Insert your name here";
 const PROMPT: &str = "Enter your password here";
 const PROMPT2: &str = "Type your message here";
 const ASK: &str = "Do you want to replace this file?";
