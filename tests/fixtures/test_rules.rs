@@ -109,6 +109,7 @@ fn second_sharer() {
 
 #[test]
 fn bindings_named_like_markers() {
+    let helper = std::env::temp_dir().join(format!("{}", tempfile())); //~ fixed-temp-path
     let own = tempdir();
     let a0 = std::env::temp_dir().join(format!("{}", tempdir())); //~ fixed-temp-path
     let tempdir = "cache";
@@ -129,6 +130,7 @@ fn writes_to_tmp() {
 //@ file: src/clean.rs
 #[test]
 fn unique_temp_names() {
+    let t = std::env::temp_dir().join(format!("{}", tempfile::tempdir().unwrap().path().display()));
     let a = std::env::temp_dir().join(format!("lrclib-{}", Uuid::new_v4()));
     let unique = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let b = std::env::temp_dir().join(format!("lrclib-{}-{unique}.sqlite3", std::process::id()));

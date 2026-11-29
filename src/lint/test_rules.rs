@@ -642,9 +642,15 @@ fn varies_per_call(arg: &ast::Expr) -> bool {
     MARKERS.iter().any(|marker| has(marker)) || has("fetch_add") && has("process") && has("id")
 }
 
-/// Whether the identifier is a function or method that is called, or a path segment before
-/// `::`; a variable that happens to be named `tempdir` is neither.
-fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+/// What follows an identifier: `::` (a path segment), `(` (a call) or neither.
+#[derive(PartialEq, Eq)]
+enum Follow {
+    Path,
+    Call,
+    Neither,
+}
+
+fn follow(tok: &ra_ap_syntax::SyntaxToken) -> Follow {
     let mut next = tok.next_token();
     while let Some(following) = &next {
         if following.kind() != SyntaxKind::WHITESPACE {
@@ -659,7 +665,23 @@ fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
                 .next_token()
                 .is_some_and(|after| after.text() == ":")
     });
-    double_colon || next.is_some_and(|following| matches!(following.text(), "(" | "::"))
+    match next.as_ref().map(ra_ap_syntax::SyntaxToken::text) {
+        _ if double_colon => Follow::Path,
+        Some("::") => Follow::Path,
+        Some("(") => Follow::Call,
+        _ => Follow::Neither,
+    }
+}
+
+/// Whether the identifier is a function or method that is called, or a path segment before
+/// `::`; a variable that happens to be named `tempdir` is neither. `tempfile` must be the
+/// crate in a path, since a user's own `tempfile()` may return a fixed path.
+fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    match follow(tok) {
+        Follow::Path => true,
+        Follow::Call => tok.text() != "tempfile",
+        Follow::Neither => false,
+    }
 }
 
 /// The names written inside `{..}` placeholders of a format string (`{unique}`, `{n:>3}`).
