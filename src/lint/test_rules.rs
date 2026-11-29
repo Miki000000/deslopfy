@@ -604,14 +604,13 @@ fn shares_temp_dir(method: &ast::MethodCallExpr, uses: &Uses) -> bool {
 /// `process::id()` alone does not: every test of a binary shares it. A counter restarts at zero
 /// each run, so it varies the name only beside the pid.
 fn varies_per_call(arg: &ast::Expr) -> bool {
-    const MARKERS: [&str; 9] = [
+    const MARKERS: [&str; 8] = [
         "new_v4",
         "new_v7",
         "now_v7",
         "as_nanos",
         "subsec_nanos",
         "tempfile",
-        "tempdir",
         "TempDir",
         "NamedTempFile",
     ];
@@ -653,7 +652,14 @@ fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
         }
         next = following.next_token();
     }
-    next.is_some_and(|following| matches!(following.text(), "(" | "::" | ":"))
+    // The parser keeps `::` as two `:` tokens inside a macro, because a lone `:` is a field.
+    let double_colon = next.as_ref().is_some_and(|following| {
+        following.text() == ":"
+            && following
+                .next_token()
+                .is_some_and(|after| after.text() == ":")
+    });
+    double_colon || next.is_some_and(|following| matches!(following.text(), "(" | "::"))
 }
 
 /// The names written inside `{..}` placeholders of a format string (`{unique}`, `{n:>3}`).

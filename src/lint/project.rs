@@ -536,9 +536,9 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
         .filter_map(ast::Module::cast)
         .filter_map(|module| Some(module.name()?.text().to_owned()))
         .collect();
-    if file.path == "src/lib.rs" {
+    if file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs") {
         facts.lib_modules.extend(declared);
-    } else if file.path == "src/main.rs" {
+    } else if file.path == "src/main.rs" || file.path.ends_with("/src/main.rs") {
         facts.bin_modules.extend(declared);
     }
     for mac in root.descendants().filter_map(ast::MacroCall::cast) {

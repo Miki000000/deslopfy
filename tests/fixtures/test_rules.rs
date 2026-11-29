@@ -109,6 +109,8 @@ fn second_sharer() {
 
 #[test]
 fn bindings_named_like_markers() {
+    let own = tempdir();
+    let a0 = std::env::temp_dir().join(format!("{}", tempdir())); //~ fixed-temp-path
     let tempdir = "cache";
     let a = std::env::temp_dir().join(tempdir); //~ fixed-temp-path
     let tempfile = "state";
