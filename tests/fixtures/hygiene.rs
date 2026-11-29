@@ -381,6 +381,14 @@ mod ui {
     #![allow(clippy::too_many_lines)] //~ blanket-expect
 }
 
+//@ file: src/allow_comments.rs
+fn allowed() {
+    // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    let phrase = "x";
+    // lint-allow(placeholder-literal): this is only a placeholder until the real one lands //~ deferral-phrase
+    let other = "y";
+}
+
 //@ file: src/clean.rs
 #[expect(clippy::too_many_lines, reason = "one match over every key")]
 fn precise() {

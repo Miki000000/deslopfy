@@ -14,6 +14,7 @@
 - `partial-cmp-unwrap` (opt-in): `partial_cmp(..)` with `unwrap`/`expect` or a constant fallback inside a `sort_by`, `max_by`-style comparator; use `total_cmp` or `cmp`.
 
 ### Fixed
+- `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it (`lint-allow(placeholder-literal)` is not deferred work).
 - `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `panic!`, a `-> !` function).
 - `result-to-default` and the `.ok()` check skip `benches/` and `build.rs`.
 - `drop-call-result` no longer reads `collect()` into a `Vec` as a `Result`.
