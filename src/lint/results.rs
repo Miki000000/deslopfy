@@ -22,7 +22,7 @@ const DEFAULTING: [&str; 5] = [
 /// Methods that reshape a `Result` and keep it one, so the call before them is still the source.
 const PASSTHROUGH: [&str; 6] = ["map", "map_err", "and_then", "inspect", "inspect_err", "ok"];
 /// Std-library prefixes whose functions all return `io::Result`.
-const IO_MODULES: [&[&str]; 3] = [&["std", "fs"], &["std", "io"], &["tokio", "fs"]];
+const IO_MODULES: [&[&str]; 4] = [&["std", "fs"], &["std", "io"], &["tokio", "fs"], &["dunce"]];
 /// Builders whose chain ends in a `Result`: `spawn` and `build`.
 const FALLIBLE_BUILDERS: [&[&str]; 3] = [
     &["std", "thread", "Builder", "new"],
@@ -349,7 +349,7 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         else {
             continue;
         };
-        if falls_back_to_input(&call) {
+        if falls_back_to_input(&call, facts) {
             cx.at(
                 start(method.syntax()),
                 SWALLOW_RULE,
@@ -422,47 +422,82 @@ fn feeds_default(call: &ast::MethodCallExpr) -> bool {
     false
 }
 
+/// Calls that turn a value into its canonical form of the same type, so falling back to the
+/// input says "left as it was". `read_to_string(&path).unwrap_or(path)` is not one: the path's
+/// text would stand in for the file's contents.
+const NORMALIZERS: [&str; 6] = [
+    "canonicalize",
+    "read_link",
+    "resolve_symlink",
+    "decode",
+    "unescape",
+    "normalize",
+];
+/// What a `Result` can pass through and still hold the call's own output.
+const KEEPS_VALUE: [&str; 4] = ["map_err", "inspect", "inspect_err", "ok"];
+
 /// `f(&x).unwrap_or(x)`: the fallback is the very value the failed call was given, possibly
 /// copied (`x.clone()`, `.to_owned()`, `.to_path_buf()`, `.into()`). Not an invented default.
-fn falls_back_to_input(call: &ast::MethodCallExpr) -> bool {
-    let Some(name) = call.name_ref().map(|name| name.text().to_owned()) else {
-        return false;
-    };
-    let first = call.arg_list().and_then(|args| args.args().next());
-    let fallback = match (name.as_str(), first) {
-        ("unwrap_or", Some(value)) => Some(value),
-        ("unwrap_or_else", Some(ast::Expr::ClosureExpr(closure))) => closure.body().map(|body| {
-            if let ast::Expr::BlockExpr(block) = &body {
-                block
-                    .stmt_list()
-                    .and_then(|list| list.tail_expr())
-                    .unwrap_or(body)
-            } else {
-                body
-            }
-        }),
-        _ => None,
-    };
-    let Some(bound) = fallback.and_then(|value| copied_binding(&value)) else {
+fn falls_back_to_input(call: &ast::MethodCallExpr, facts: &CrateFacts) -> bool {
+    let Some(bound) = fallback_binding(call) else {
         return false;
     };
     let mut source = call.receiver();
     while let Some(ast::Expr::MethodCallExpr(inner)) = &source
         && inner
             .name_ref()
-            .is_some_and(|n| PASSTHROUGH.contains(&n.text()))
+            .is_some_and(|n| KEEPS_VALUE.contains(&n.text()))
     {
         source = inner.receiver();
     }
-    let (args, receiver) = match source {
-        Some(ast::Expr::CallExpr(invoked)) => (invoked.arg_list(), None),
-        Some(ast::Expr::MethodCallExpr(invoked)) => (invoked.arg_list(), invoked.receiver()),
-        _ => return false,
+    let Some((callee, args, receiver)) = source.and_then(|expr| call_parts(&expr)) else {
+        return false;
     };
-    args.into_iter()
-        .flat_map(|list| list.args())
-        .chain(receiver)
-        .any(|input| copied_binding(&input).is_some_and(|given| given == bound))
+    let normalizes = NORMALIZERS.contains(&callee.as_str()) || facts.identity_fns.contains(&callee);
+    normalizes
+        && args
+            .into_iter()
+            .flat_map(|list| list.args())
+            .chain(receiver)
+            .any(|input| copied_binding(&input).is_some_and(|given| given == bound))
+}
+
+/// The binding an `unwrap_or(x)` / `unwrap_or_else(|_| x)` falls back to, if it is just one.
+fn fallback_binding(call: &ast::MethodCallExpr) -> Option<String> {
+    let method = call.name_ref()?;
+    let first = call.arg_list().and_then(|args| args.args().next())?;
+    let fallback = match (method.text(), first) {
+        ("unwrap_or", value) => value,
+        ("unwrap_or_else", ast::Expr::ClosureExpr(closure)) => {
+            let body = closure.body()?;
+            if let ast::Expr::BlockExpr(block) = &body {
+                block.stmt_list().and_then(|list| list.tail_expr())?
+            } else {
+                body
+            }
+        }
+        _ => return None,
+    };
+    copied_binding(&fallback)
+}
+
+/// The called name, argument list and receiver (for a method) of a call expression.
+fn call_parts(expr: &ast::Expr) -> Option<(String, Option<ast::ArgList>, Option<ast::Expr>)> {
+    if let ast::Expr::CallExpr(invoked) = expr {
+        let ast::Expr::PathExpr(callee) = invoked.expr()? else {
+            return None;
+        };
+        let function = segments(&callee.path()?)?.pop()?;
+        return Some((function, invoked.arg_list(), None));
+    }
+    let ast::Expr::MethodCallExpr(invoked) = expr else {
+        return None;
+    };
+    Some((
+        invoked.name_ref()?.text().to_owned(),
+        invoked.arg_list(),
+        invoked.receiver(),
+    ))
 }
 
 /// The name `x` in `x`, `&x`, `&mut x`, `x.clone()`, `x.to_owned()`, `x.to_path_buf()`, `x.into()`.

@@ -153,11 +153,15 @@ async fn run(query: Query<'_, Sqlite, Args>, pool: Pool) {
 //@ file: src/identity.rs
 use std::fs;
 
-fn identity(p: PathBuf, path: PathBuf, other: PathBuf) {
+fn normalize(raw: String) -> Result<String, Failure> { Ok(raw) }
+
+fn identity(text: String, p: PathBuf, path: PathBuf, other: PathBuf) {
     let a = fs::canonicalize(&p).unwrap_or(p); //~ swallowed-error: any later check on it (containment, dedup) would see the unresolved value
     let b = fs::canonicalize(&path).unwrap_or(path.clone()); //~ swallowed-error
     let c = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf()); //~ swallowed-error
     let d = fs::canonicalize(&path).unwrap_or(other);
+    let f = dunce::canonicalize(&p).unwrap_or(p.clone()); //~ swallowed-error
+    let g = normalize(text).unwrap_or(text); //~ swallowed-error
     let e = fs::canonicalize(&path).unwrap_or(path.join("x"));
 }
 

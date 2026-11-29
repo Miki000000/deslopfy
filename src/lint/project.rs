@@ -148,6 +148,9 @@ pub struct CrateFacts {
     pub(crate) helper_fns: Vec<HelperFn>,
     /// `(owner, name)` of the helpers that can fail a test, directly or through another helper.
     pub(crate) failing_helpers: BTreeSet<(Option<String>, String)>,
+    /// Names of functions whose first parameter has the same type as the `Ok` of their result,
+    /// so falling back to the argument leaves it unchanged (`fn normalize(s: String) -> Result<String, _>`).
+    pub(crate) identity_fns: BTreeSet<String>,
     /// Names of functions and methods declared `-> !`, which never hand control back.
     pub(crate) diverging_fns: BTreeSet<String>,
     pub(crate) modules: BTreeSet<String>,
@@ -631,7 +634,41 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
             .extend([((owner, fn_name.clone()), wrapped)]);
     }
     record_divergence(facts, function, &fn_name);
+    record_identity(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
+}
+
+/// Notes a function that maps its first parameter to a `Result` of the same type.
+fn record_identity(facts: &mut CrateFacts, function: &ast::Fn, name: &str) {
+    let squash = |text: String| -> String {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '&')
+            .collect::<String>()
+            .replace("mut", "")
+    };
+    let Some(param) = function
+        .param_list()
+        .and_then(|list| list.params().next())
+        .and_then(|param| param.ty())
+    else {
+        return;
+    };
+    let ok = function
+        .ret_type()
+        .and_then(|returned| returned.ty())
+        .and_then(|ty| {
+            let ast::Type::PathType(path) = ty else {
+                return None;
+            };
+            path.path()?.segment()?.generic_arg_list()
+        })
+        .and_then(|args| args.generic_args().next())
+        .and_then(|arg| ast::TypeArg::cast(arg.syntax().clone())?.ty());
+    if ok.is_some_and(|ok| {
+        squash(ok.syntax().text().to_string()) == squash(param.syntax().text().to_string())
+    }) {
+        facts.identity_fns.extend([name.to_owned()]);
+    }
 }
 
 /// Notes a function declared `-> !`, so a closure calling it is known never to return.
