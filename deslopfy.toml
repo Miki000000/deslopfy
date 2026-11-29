@@ -3,6 +3,7 @@
 magic-number = "on"
 comment-without-why = "on"
 partial-cmp-unwrap = "on"
+chat-residue = "on"
 
 [paths]
 # fixtures are snippets that violate rules on purpose

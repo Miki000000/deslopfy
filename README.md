@@ -82,9 +82,10 @@ There is no `warn` level: a finding fails the run. Adopt in existing code with t
 | `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
 | `short-ident` | opt-in | a one-letter binding (not `i j x y`, tiny closures, or trait-impl parameters) |
 | `opaque-error-type` | opt-in | `Box<dyn Error>` or `Result<_, String>`; use a typed error |
+| `chat-residue` | opt-in | a comment that is the chat assistant talking (`here's the updated`, `let me`, `i've added`, `key changes:`); whole phrases at the start of a comment line, a shorter list in docs; English plus `extra-phrases` |
 | `partial-cmp-unwrap` | opt-in | `partial_cmp(..).unwrap()`/`expect`/`unwrap_or(Equal)` inside a `sort_by`/`max_by`-style comparator; use `total_cmp` or `cmp` |
 
-Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`, `todo-marker`, `deferral-phrase`, `narrative-comment`; in docs only unambiguous phrases count, in strings only "not yet implemented" and "in a real implementation"), **async** (`blocking-*`, `unanalyzable-macro`, `unresolved-glob`, `select-*`; test code is ignored), **errors** (`drop-call-result`, `result-to-default`, `swallowed-error`, `flattened-error`, `opaque-error-type`), **tests** (`test-*`, `tautological-assert`, `masked-test-failure`, `assert-in-detached-task`, `fixed-temp-path`, `cfg-test-in-production`), **security** (`secret-in-debug`, `sql-format`), **names** (`short-ident`, `magic-number`, `const-named-after-value`, `version-suffix-ident`, `unused-underscore-param`, `bool-literal-arg`, `blanket-expect`), **collections** (`partial-cmp-unwrap`).
+Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`, `todo-marker`, `deferral-phrase`, `narrative-comment`; in docs only unambiguous phrases count, in strings only "not yet implemented" and "in a real implementation"), **async** (`blocking-*`, `unanalyzable-macro`, `unresolved-glob`, `select-*`; test code is ignored), **errors** (`drop-call-result`, `result-to-default`, `swallowed-error`, `flattened-error`, `opaque-error-type`), **tests** (`test-*`, `tautological-assert`, `masked-test-failure`, `assert-in-detached-task`, `fixed-temp-path`, `cfg-test-in-production`), **security** (`secret-in-debug`, `sql-format`), **names** (`short-ident`, `magic-number`, `const-named-after-value`, `version-suffix-ident`, `unused-underscore-param`, `bool-literal-arg`, `blanket-expect`), **slop** (`chat-residue`), **collections** (`partial-cmp-unwrap`).
 
 ## `lint-allow`
 
@@ -114,6 +115,9 @@ extra-field-words = ["sapisid"]                # more snake_case segments that m
 
 [options.comment-without-why]
 extra-why-words = ["porque", "pois"]           # reason words of your language
+
+[options.chat-residue]
+extra-phrases = ["aqui está", "claro!"]        # assistant phrases of your language, matched at the start of a comment line
 ```
 
 Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. All options are additive.
