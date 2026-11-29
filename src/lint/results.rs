@@ -159,9 +159,14 @@ fn dropped_ok_statements(
         let Some(ast::Expr::MethodCallExpr(call)) = stmt.expr().map(peel) else {
             continue;
         };
-        if call
+        let handles_error = call
             .name_ref()
-            .is_some_and(|name| name.text() == "ok" || DEFAULTING.contains(&name.text()))
+            .is_some_and(|name| name.text() == "unwrap_or_else")
+            && (diverges(&call, uses, facts) || logs_its_error(&call));
+        if !handles_error
+            && call
+                .name_ref()
+                .is_some_and(|name| name.text() == "ok" || DEFAULTING.contains(&name.text()))
             && let Some(source) = call
                 .receiver()
                 .and_then(|receiver| fallible_source(&receiver, uses, facts))

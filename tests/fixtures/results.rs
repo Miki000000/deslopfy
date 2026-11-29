@@ -132,6 +132,16 @@ fn discards(path: &Path) {
     remove_file(path).unwrap_or(()); //~ drop-call-result
 }
 
+//@ file: src/handled_statements.rs
+use std::fs::remove_file;
+
+fn handles(path: &Path) {
+    remove_file(path).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
+    remove_file(path).unwrap_or_else(|e| panic!("{e}"));
+    remove_file(path).unwrap_or_else(|e| warn!("{e}"));
+    remove_file(path).unwrap_or_else(|_| ()); //~ drop-call-result
+}
+
 //@ file: src/sqlx_query.rs
 use sqlx::query::Query;
 
