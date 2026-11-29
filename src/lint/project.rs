@@ -133,6 +133,9 @@ pub struct CrateFacts {
     /// Each string literal written in a test function, with the tests that write it, so a
     /// temp-dir name used by one test only can be told from one shared by several.
     pub(crate) test_literals: BTreeMap<String, BTreeSet<String>>,
+    /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
+    /// assertion, a panic), so a test that calls one is not empty.
+    pub(crate) failing_helpers: BTreeSet<String>,
     /// Names of functions and methods declared `-> !`, which never hand control back.
     pub(crate) diverging_fns: BTreeSet<String>,
     pub(crate) modules: BTreeSet<String>,
@@ -390,6 +393,16 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);
+        record_failing_helper(facts, &function);
+    }
+}
+
+fn record_failing_helper(facts: &mut CrateFacts, function: &ast::Fn) {
+    let (Some(name), Some(body)) = (function.name(), function.body()) else {
+        return;
+    };
+    if !super::test_rules::is_test_fn(function) && super::test_rules::has_failure_point(&body) {
+        facts.failing_helpers.extend([name.text().to_owned()]);
     }
 }
 

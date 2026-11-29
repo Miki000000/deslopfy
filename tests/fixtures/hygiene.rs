@@ -1,4 +1,41 @@
 //@ rules: test-without-assertion, deferral-phrase, narrative-comment, blanket-expect, version-suffix-ident, const-named-after-value, unused-underscore-param
+//@ file: src/helpers.rs
+fn parse_file(path: &str) -> Settings {
+    toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn check_all(items: &[u8]) {
+    assert!(!items.is_empty(), "has items");
+}
+
+struct Pipeline;
+
+impl Pipeline {
+    fn new(ctx: u8) -> Self { Pipeline }
+}
+
+fn plain_build(ctx: u8) -> u8 { ctx }
+
+#[test]
+fn follows_an_unwrapping_helper() {
+    parse_file("settings.toml");
+}
+
+#[test]
+fn follows_an_asserting_helper() {
+    check_all(&[1]);
+}
+
+#[test]
+fn smoke_test_of_a_constructor() { //~ test-without-assertion
+    let _pipeline = Pipeline::new(1); // Should not panic
+}
+
+#[test]
+fn calls_a_plain_function() { //~ test-without-assertion
+    plain_build(1);
+}
+
 //@ file: src/app.rs
 #[test]
 fn runs_only() { run(); } //~ test-without-assertion

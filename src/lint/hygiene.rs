@@ -84,7 +84,7 @@ const NEUTRAL_ATTRS: [&str; 7] = [
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>) {
     token_rules(cx, root);
-    test_assertions(cx, root);
+    test_assertions(cx, root, file.facts);
     blanket_expect(cx, root);
     version_suffixes(cx, root);
     const_names(cx, root);
@@ -171,7 +171,7 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
     }
 }
 
-fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode) {
+fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&CrateFacts>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let expects_panic = attrs::attrs_of(function.syntax())
             .any(|attr| attrs::path_of(&attr) == ["should_panic"]);
@@ -188,6 +188,7 @@ fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode) {
         if test_rules::is_test_fn(&function)
             && !expects_panic
             && !test_rules::can_fail(&body, returns_result)
+            && !calls_failing_helper(&body, facts)
         {
             cx.at(
                 start(name.syntax()),
@@ -196,6 +197,28 @@ fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode) {
             );
         }
     }
+}
+
+/// Whether the test calls a function of the crate that can panic or assert, so the test can
+/// fail through it. A helper with no failure point of its own (a plain `new`) does not count.
+fn calls_failing_helper(body: &ast::BlockExpr, facts: Option<&CrateFacts>) -> bool {
+    let Some(facts) = facts else { return false };
+    body.syntax()
+        .descendants()
+        .filter_map(|node| callee_name(&node))
+        .any(|name| facts.failing_helpers.contains(&name))
+}
+
+/// The last segment of a called path, or the name of a called method.
+fn callee_name(node: &SyntaxNode) -> Option<String> {
+    if let Some(call) = ast::CallExpr::cast(node.clone()) {
+        let ast::Expr::PathExpr(callee) = call.expr()? else {
+            return None;
+        };
+        return Some(callee.path()?.segment()?.name_ref()?.text().to_owned());
+    }
+    let call = ast::MethodCallExpr::cast(node.clone())?;
+    Some(call.name_ref()?.text().to_owned())
 }
 
 /// Lint names in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`).

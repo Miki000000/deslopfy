@@ -153,11 +153,14 @@ fn result_leaves_without_ok(body: &ast::BlockExpr) -> bool {
 /// Whether the test body has something that can fail it. Macro arguments are not looked into
 /// (shortcut: `println!("{}", x.unwrap())` alone does not count, upgrade with `macros::expand`).
 pub fn can_fail(body: &ast::BlockExpr, returns_result: bool) -> bool {
-    let point = body
-        .syntax()
+    has_failure_point(body) || returns_result && result_leaves_without_ok(body)
+}
+
+/// An assertion, `unwrap`, `expect` or panic that runs in the body itself, not in a spawned task.
+pub fn has_failure_point(body: &ast::BlockExpr) -> bool {
+    body.syntax()
         .descendants()
-        .any(|node| failure_point(&node) && !is_spawned(&node));
-    point || returns_result && result_leaves_without_ok(body)
+        .any(|node| failure_point(&node) && !is_spawned(&node))
 }
 
 fn is_loop(node: &SyntaxNode) -> bool {
