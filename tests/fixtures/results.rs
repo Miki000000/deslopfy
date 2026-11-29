@@ -96,6 +96,18 @@ fn swallowing(items: Vec<u8>) {
     }
 }
 
+//@ file: src/collected.rs
+fn collected(it: Vec<u8>, x: Thing) {
+    let held: Vec<_> = it.iter().map(|v| x.ok()).collect();
+    drop(held);
+    let plain = it.iter().map(|v| *v).collect::<Vec<u8>>();
+    drop(plain);
+    let failed: Result<Vec<u8>, Failure> = it.iter().map(|v| step(*v)).collect();
+    drop(failed); //~ drop-call-result
+    let turbo = it.iter().map(|v| step(*v)).collect::<Result<Vec<_>, _>>();
+    drop(turbo); //~ drop-call-result
+}
+
 //@ file: src/clean.rs
 async fn quiet(tx: Sender) -> color_eyre::Result<()> {
     tx.send(1)?;

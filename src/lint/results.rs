@@ -1,7 +1,7 @@
 //! Rules about `Result`s that vanish: dropped on purpose, or matched and ignored.
 
 use ra_ap_syntax::SyntaxNode;
-use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasGenericArgs as _, HasName as _};
 
 use super::Findings;
 use super::flow;
@@ -242,6 +242,9 @@ fn fallible_name(
     let expr = peel(expr.clone());
     let (name, known) = if let ast::Expr::MethodCallExpr(call) = &expr {
         let name = call.name_ref()?.text().to_owned();
+        if name == "collect" && !collects_into_result(call) {
+            return None;
+        }
         if starts_in_thread_builder(&expr, uses) {
             return Some(name);
         }
@@ -278,6 +281,26 @@ fn fallible_name(
             (position == Position::DropArg && !INFALLIBLE.contains(&name.as_str())).then_some(name)
         }
     }
+}
+
+/// Whether a `collect()` is spelled to build a `Result`, by turbofish or by the type of the
+/// `let` it initializes; without either, nothing says it is one and `Vec<_>` is the usual target.
+fn collects_into_result(call: &ast::MethodCallExpr) -> bool {
+    let names_result = |node: &SyntaxNode| {
+        node.descendants()
+            .filter_map(ast::NameRef::cast)
+            .any(|segment| segment.text() == "Result")
+    };
+    let turbofish = call
+        .generic_arg_list()
+        .is_some_and(|args| names_result(args.syntax()));
+    let annotated = call
+        .syntax()
+        .parent()
+        .and_then(ast::LetStmt::cast)
+        .and_then(|binding| binding.ty())
+        .is_some_and(|ty| names_result(ty.syntax()));
+    turbofish || annotated
 }
 
 /// `std::thread::Builder::new()…spawn(..)` returns an `io::Result` however it is spelled.
