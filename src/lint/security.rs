@@ -7,6 +7,7 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use super::Findings;
 use super::attrs;
 use super::macros::{self, Body};
+use crate::check::SourceFile;
 
 const SECRET_RULE: &str = "secret-in-debug";
 const SQL_RULE: &str = "sql-format";
@@ -31,8 +32,9 @@ const MASKING_TYPES: [&str; 3] = ["SecretString", "SecretBox", "Secret"];
 
 const FORMAT_MACROS: [&str; 4] = ["format", "format_args", "write", "writeln"];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[String]) {
-    secrets_in_debug(cx, root, extra_words);
+pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let root = file.tree();
+    secrets_in_debug(cx, root, &file.options().extra_field_words);
     sql_in_format(cx, root);
 }
 

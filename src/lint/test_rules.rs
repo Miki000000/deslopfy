@@ -49,6 +49,45 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
     fixed_temp_paths(cx, root, uses, file.facts);
 }
 
+/// Flags a test that nothing can fail: no assertion, no `unwrap`, no failing helper.
+pub fn assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&CrateFacts>) {
+    for function in root.descendants().filter_map(ast::Fn::cast) {
+        let expects_panic =
+            attrs::attrs_of(function.syntax()).any(|attr| attrs::is_named(&attr, "should_panic"));
+        let returns_result = function.ret_type().is_some_and(|returned| {
+            returned
+                .syntax()
+                .descendants()
+                .filter_map(ast::NameRef::cast)
+                .any(|name| name.text() == "Result")
+        });
+        let (Some(body), Some(name)) = (function.body(), function.name()) else {
+            continue;
+        };
+        if is_test_fn(&function)
+            && !expects_panic
+            && !can_fail(&body, returns_result)
+            && !calls_failing_helper(&body, facts)
+        {
+            cx.at(
+                start(name.syntax()),
+                "test-without-assertion",
+                "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`".into(),
+            );
+        }
+    }
+}
+
+/// Whether the test calls a function of the crate that can panic or assert, so the test can
+/// fail through it. A helper with no failure point of its own (a plain `new`) does not count.
+fn calls_failing_helper(body: &ast::BlockExpr, facts: Option<&CrateFacts>) -> bool {
+    let Some(facts) = facts else { return false };
+    body.syntax()
+        .descendants()
+        .filter_map(|node| super::project::callee_of(&node))
+        .any(|(qualifier, name)| facts.calls_failing_helper(qualifier.as_deref(), &name))
+}
+
 fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
 }

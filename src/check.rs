@@ -49,6 +49,7 @@ pub struct SourceFile<'a> {
     uses: Uses,
     facts: FileFacts<'a>,
     options: &'a Options,
+    rust_version: Option<&'a str>,
     macro_arm: bool,
 }
 
@@ -63,6 +64,7 @@ impl<'a> SourceFile<'a> {
             uses,
             facts: project.file(source.location),
             options,
+            rust_version: source.rust_version,
             macro_arm: false,
         }
     }
@@ -80,6 +82,7 @@ impl<'a> SourceFile<'a> {
                 origin: self.facts.origin.clone(),
             },
             options: self.options,
+            rust_version: self.rust_version,
             macro_arm: true,
         }
     }
@@ -123,6 +126,13 @@ impl<'a> SourceFile<'a> {
     #[must_use]
     pub const fn crate_facts(&self) -> Option<&CrateFacts> {
         self.facts.facts
+    }
+
+    /// The package's declared minimum Rust version (`rust-version` in `Cargo.toml`, e.g.
+    /// `"1.56"`), or `None` when it declares none.
+    #[must_use]
+    pub const fn rust_version(&self) -> Option<&str> {
+        self.rust_version
     }
 
     /// The options of `deslopfy.toml`, for rules that expose some.

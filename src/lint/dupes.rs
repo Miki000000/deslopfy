@@ -95,10 +95,6 @@ fn is_generated(root: &SyntaxNode) -> bool {
         })
 }
 
-fn is_tests_path(path: &str) -> bool {
-    path.starts_with("tests/") || path.contains("/tests/")
-}
-
 fn in_trait_impl(function: &ast::Fn) -> bool {
     function
         .syntax()
@@ -115,7 +111,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 
 /// Adds every function of the file to the crate's table of bodies.
 pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode) {
-    if is_tests_path(path) || is_generated(root) {
+    if is_generated(root) {
         return;
     }
     for function in root.descendants().filter_map(ast::Fn::cast) {

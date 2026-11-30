@@ -3,7 +3,8 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
 use super::paths::{Uses, segments};
-use super::project::{CrateFacts, FileFacts};
+use super::project::CrateFacts;
+use crate::check::SourceFile;
 
 /// Conventional names for loop indices and coordinates, where one letter is the clearer name.
 const SHORT_OK: [&str; 4] = ["i", "j", "x", "y"];
@@ -26,10 +27,11 @@ const EXTERNAL_BOOL_METHODS: [&str; 14] = [
     "set_only_v6",
 ];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
+pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let root = file.tree();
     short_idents(cx, root);
-    if let Some(facts) = file.facts {
-        bool_literal_args(cx, root, uses, facts);
+    if let Some(facts) = file.file_facts().facts {
+        bool_literal_args(cx, root, file.uses(), facts);
     }
 }
 

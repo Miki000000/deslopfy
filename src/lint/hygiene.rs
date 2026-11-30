@@ -7,8 +7,8 @@ use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use super::Findings;
 use super::attrs;
 use super::comments::words;
-use super::project::{CrateFacts, FileFacts};
-use super::test_rules;
+use super::project::CrateFacts;
+use crate::check::SourceFile;
 
 /// Phrases that announce unfinished work in a `//` or `/* */` comment; matched as whole words.
 const COMMENT_PHRASES: [&[&str]; 4] = [
@@ -110,16 +110,16 @@ const NEUTRAL_ATTRS: [&str; 7] = [
     "track_caller",
 ];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>, path: &str) {
+pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let root = file.tree();
     token_rules(cx, root);
-    if !is_example_or_bench(path) {
+    if !is_example_or_bench(file.path()) {
         debug_prints(cx, root);
     }
-    test_assertions(cx, root, file.facts);
     blanket_expect(cx, root);
     version_suffixes(cx, root);
     const_names(cx, root);
-    if let Some(facts) = file.facts {
+    if let Some(facts) = file.file_facts().facts {
         unused_underscore_params(cx, root, facts);
     }
 }
@@ -245,44 +245,6 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
             "comments say why the code is the way it is, not how it changed; delete the history (git has it)".into(),
         );
     }
-}
-
-fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&CrateFacts>) {
-    for function in root.descendants().filter_map(ast::Fn::cast) {
-        let expects_panic =
-            attrs::attrs_of(function.syntax()).any(|attr| attrs::is_named(&attr, "should_panic"));
-        let returns_result = function.ret_type().is_some_and(|returned| {
-            returned
-                .syntax()
-                .descendants()
-                .filter_map(ast::NameRef::cast)
-                .any(|name| name.text() == "Result")
-        });
-        let (Some(body), Some(name)) = (function.body(), function.name()) else {
-            continue;
-        };
-        if test_rules::is_test_fn(&function)
-            && !expects_panic
-            && !test_rules::can_fail(&body, returns_result)
-            && !calls_failing_helper(&body, facts)
-        {
-            cx.at(
-                start(name.syntax()),
-                "test-without-assertion",
-                "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`".into(),
-            );
-        }
-    }
-}
-
-/// Whether the test calls a function of the crate that can panic or assert, so the test can
-/// fail through it. A helper with no failure point of its own (a plain `new`) does not count.
-fn calls_failing_helper(body: &ast::BlockExpr, facts: Option<&CrateFacts>) -> bool {
-    let Some(facts) = facts else { return false };
-    body.syntax()
-        .descendants()
-        .filter_map(|node| super::project::callee_of(&node))
-        .any(|(qualifier, name)| facts.calls_failing_helper(qualifier.as_deref(), &name))
 }
 
 /// Lint names in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`).

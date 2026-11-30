@@ -6,8 +6,9 @@ use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasGenericArgs as _
 use super::Findings;
 use super::flow;
 use super::paths::{Uses, segments};
-use super::project::{CrateFacts, FileFacts};
+use super::project::CrateFacts;
 use super::types::Scope;
+use crate::check::SourceFile;
 
 const DROP_RULE: &str = "drop-call-result";
 const SWALLOW_RULE: &str = "swallowed-error";
@@ -94,17 +95,12 @@ const INFALLIBLE: [&str; 12] = [
     "unwrap_or_default",
 ];
 
-pub fn check(
-    cx: &mut Findings<'_>,
-    root: &SyntaxNode,
-    uses: &Uses,
-    file: &FileFacts<'_>,
-    path: &str,
-) {
+pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let (root, uses) = (file.tree(), file.uses());
     swallowed_errors(cx, root, uses);
-    if let Some(facts) = file.facts {
+    if let Some(facts) = file.file_facts().facts {
         dropped_results(cx, root, uses, facts);
-        if !is_bench_or_build_script(path) {
+        if !is_bench_or_build_script(file.path()) {
             results_to_default(cx, root, uses, facts);
             matched_defaults(cx, root, uses, facts);
             error_to_none(cx, root, uses, facts);

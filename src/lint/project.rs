@@ -18,6 +18,8 @@ pub struct SourceRef<'a> {
     pub path: &'a str,
     pub text: &'a str,
     pub location: &'a Location,
+    /// The package's declared minimum Rust version, if any.
+    pub rust_version: Option<&'a str>,
 }
 
 /// Which crate a file belongs to and its module path in it. `src/` is one crate (library and
@@ -175,6 +177,8 @@ pub struct CrateFacts {
     /// a name in the first and not the second comes from a `#[macro_use] extern crate`.
     pub(crate) bare_macros: BTreeSet<String>,
     pub(crate) local_macros: BTreeSet<String>,
+    /// Names of macros that have an arm whose body can fail a test.
+    failing_macros: BTreeSet<String>,
     /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
     /// assertion, a panic), so a test that calls one is not empty.
     pub(crate) helper_fns: Vec<HelperFn>,
@@ -200,6 +204,13 @@ pub struct CrateFacts {
 }
 
 impl CrateFacts {
+    /// Whether a `macro_rules!` of the crate called `name` has an arm that writes an assertion,
+    /// `unwrap`, `expect` or panic, so a test that calls the macro can fail through it.
+    #[must_use]
+    pub fn macro_can_fail(&self, name: &str) -> bool {
+        self.failing_macros.contains(name)
+    }
+
     /// Whether the crate defines a type (struct, enum, union or trait) called `name`.
     #[must_use]
     pub fn defines_type(&self, name: &str) -> bool {
@@ -547,7 +558,9 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
     record_visibility(facts, file, root);
-    super::dupes::record(facts, file.path, file.text, root);
+    if !super::is_test_path(file.path) {
+        super::dupes::record(facts, file.path, file.text, root);
+    }
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);
@@ -635,7 +648,7 @@ fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
 
 /// Which names production and test code mention, and which modules are `pub`.
 fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
-    let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
+    let in_tests_dir = super::is_test_path(file.path);
     facts.has_lib |= file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs");
     for module in root.descendants().filter_map(ast::Module::cast) {
         let public = module
@@ -666,6 +679,7 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             .filter_map(ast::MacroRules::cast)
             .filter_map(|defined| Some(defined.name()?.text().to_owned())),
     );
+    record_failing_macros(facts, root);
     record_field_reads(facts, root);
     record_constructions(facts, root);
     for name in root.descendants().filter_map(ast::NameRef::cast) {
@@ -674,6 +688,26 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             facts.test_refs.extend([mentioned]);
         } else {
             facts.prod_refs.extend([mentioned]);
+        }
+    }
+}
+
+/// Marks each `macro_rules!` with an arm that writes something able to fail a test.
+fn record_failing_macros(facts: &mut CrateFacts, root: &SyntaxNode) {
+    for definition in root.descendants().filter_map(ast::MacroRules::cast) {
+        let Some(name) = definition.name() else {
+            continue;
+        };
+        let fails = super::macros::macro_arms(&definition).iter().any(|arm| {
+            arm.root
+                .descendants()
+                .filter_map(ast::Fn::cast)
+                .find(|function| function.name().is_some_and(|n| n.text() == "_macro_arm"))
+                .and_then(|function| function.body())
+                .is_some_and(|body| super::test_rules::has_failure_point(&body))
+        });
+        if fails {
+            facts.failing_macros.extend([name.text().to_owned()]);
         }
     }
 }
@@ -1044,7 +1078,27 @@ fn record_function(
 
 #[cfg(test)]
 mod tests {
-    use super::Location;
+    use super::{Location, Project, SourceRef};
+
+    #[test]
+    fn macros_that_can_fail_a_test_are_known() {
+        let location = Location::in_package("pkg", "src/lib.rs");
+        let text = "macro_rules! fails { () => { assert!(false); }; }\n\
+                    macro_rules! quiet { () => { let _x = 1; }; }\n\
+                    macro_rules! mixed { (a) => { let _x = 1; }; (b) => { panic!(); }; }\n";
+        let source = SourceRef {
+            path: "src/lib.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        let facts = project.file(&location).facts.expect("crate facts");
+        assert!(facts.macro_can_fail("fails"), "an assertion arm");
+        assert!(facts.macro_can_fail("mixed"), "one failing arm is enough");
+        assert!(!facts.macro_can_fail("quiet"), "no failure point");
+        assert!(!facts.macro_can_fail("missing"), "not defined");
+    }
 
     fn module(rel: &str) -> Vec<String> {
         Location::in_package("pkg", rel).module

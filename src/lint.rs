@@ -188,7 +188,7 @@ fn split_allow(comment: &str) -> Option<(&str, &str)> {
 
 /// Whether a workspace-relative path is in a package's `tests/` directory.
 /// shortcut: a package whose own directory is called `tests` is taken for test code, rename it.
-fn is_test_path(path: &str) -> bool {
+pub fn is_test_path(path: &str) -> bool {
     path.starts_with("tests/") || path.contains("/tests/")
 }
 
@@ -269,9 +269,9 @@ impl Builtin {
     /// and whole items already see the macro's tokens or would read metavariables as names.
     fn check_macro_arm(file: &SourceFile<'_>, out: &mut Findings<'_>) {
         let (root, uses, options) = (file.tree(), file.uses(), file.options());
-        results::check(out, root, uses, file.file_facts(), file.path());
+        results::check(out, file);
         results::generic_error_messages(out, root, &options.extra_generic_words);
-        security::check(out, root, &options.extra_field_words);
+        security::check(out, file);
         select_timer::check(out, root, uses, file.file_facts().facts);
         test_rules::check(out, root, uses, file.file_facts());
     }
@@ -332,13 +332,14 @@ impl Check for Builtin {
         comments::check(out, root, stem, &options.extra_why_words);
         blocking::check(out, root, uses, file.file_facts(), file.path());
         policy::check(out, root, uses);
-        naming::check(out, root, uses, file.file_facts());
+        naming::check(out, file);
         magic::check(out, root, uses, &options.exempt_callees);
-        results::check(out, root, uses, file.file_facts(), file.path());
+        results::check(out, file);
         results::generic_error_messages(out, root, &options.extra_generic_words);
-        security::check(out, root, &options.extra_field_words);
+        security::check(out, file);
         select_timer::check(out, root, uses, file.file_facts().facts);
-        hygiene::check(out, root, file.file_facts(), file.path());
+        hygiene::check(out, file);
+        test_rules::assertions(out, root, file.file_facts().facts);
         dead::check(out, root, file.file_facts());
         dupes::check(out, root, file.path(), file.file_facts());
         test_rules::check(out, root, uses, file.file_facts());

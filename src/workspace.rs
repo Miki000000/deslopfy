@@ -23,6 +23,8 @@ pub struct File {
     pub text: String,
     /// The crate and module it belongs to.
     pub location: Location,
+    /// The package's declared minimum Rust version, if any.
+    pub rust_version: Option<String>,
 }
 
 /// The workspace the command runs in.
@@ -44,6 +46,7 @@ struct Metadata {
 struct Package {
     name: String,
     manifest_path: PathBuf,
+    rust_version: Option<String>,
 }
 
 /// Reads the workspace that contains `dir`.
@@ -75,6 +78,7 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
             &metadata.workspace_root,
             manifest_dir,
             &package.name,
+            package.rust_version.as_deref(),
         )?);
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -85,7 +89,12 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
     })
 }
 
-fn package_files(root: &Path, package_dir: &Path, name: &str) -> Result<Vec<File>, Error> {
+fn package_files(
+    root: &Path,
+    package_dir: &Path,
+    name: &str,
+    rust_version: Option<&str>,
+) -> Result<Vec<File>, Error> {
     let mut paths = Vec::new();
     for dir in SOURCE_DIRS {
         rust_files(&package_dir.join(dir), &mut paths)?;
@@ -102,6 +111,7 @@ fn package_files(root: &Path, package_dir: &Path, name: &str) -> Result<Vec<File
                 path: slashed(root, &path),
                 text,
                 location: Location::in_package(name, &slashed(package_dir, &path)),
+                rust_version: rust_version.map(str::to_owned),
             })
         })
         .collect()
@@ -168,6 +178,7 @@ mod tests {
                 path: (*path).to_owned(),
                 text: String::new(),
                 location: Location::in_package("pkg", path),
+                rust_version: None,
             })
             .collect()
     }

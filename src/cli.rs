@@ -219,6 +219,7 @@ fn diagnostics(
             path: &file.path,
             text: &file.text,
             location: &file.location,
+            rust_version: file.rust_version.as_deref(),
         })
         .collect();
     let project = Project::build(&refs);

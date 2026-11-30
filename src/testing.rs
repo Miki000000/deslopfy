@@ -5,6 +5,8 @@
 //!   their tier, so other rules' findings in the snippets do not make the fixture brittle.
 //! - `//@ config: <toml line>` any number of times: lines of a `deslopfy.toml`, e.g.
 //!   `//@ config: options.magic-number.exempt-callees = ["Constraint"]`.
+//! - `//@ rust-version: 1.56` once: the package's declared minimum Rust version, for every file
+//!   of the fixture; without it files have none.
 //! - `//@ file: src/x.rs` starts a source file; all files of a fixture form one project, and
 //!   the path decides which crate and module the file is in. Code before the first `//@ file:`
 //!   is `src/lib.rs`, so a fixture of one file needs no header.
@@ -42,10 +44,20 @@ struct Fixture {
     name: String,
     rules: Vec<String>,
     config: String,
+    rust_version: Option<String>,
     sections: Vec<Section>,
 }
 
 impl Section {
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            text: String::new(),
+            expected: Expected::new(),
+            needles: BTreeMap::new(),
+        }
+    }
+
     /// Records what a `//~` marker expects on `line`: rules, or one rule with a message needle.
     fn expect(&mut self, line: usize, marker: &str) {
         if let Some((rule, needle)) = marker.split_once(':') {
@@ -70,6 +82,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
         name,
         rules: Vec::new(),
         config: String::new(),
+        rust_version: None,
         sections: Vec::new(),
     };
     for raw in source.lines() {
@@ -80,27 +93,21 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
                 .collect();
             continue;
         }
+        if let Some(version) = raw.strip_prefix("//@ rust-version:") {
+            fixture.rust_version = Some(version.trim().to_owned());
+            continue;
+        }
         if let Some(line) = raw.strip_prefix("//@ config:") {
             fixture.config.push_str(line.trim());
             fixture.config.push('\n');
             continue;
         }
         if let Some(path) = raw.strip_prefix("//@ file:") {
-            fixture.sections.push(Section {
-                path: path.trim().to_owned(),
-                text: String::new(),
-                expected: Expected::new(),
-                needles: BTreeMap::new(),
-            });
+            fixture.sections.push(Section::new(path.trim()));
             continue;
         }
         if fixture.sections.is_empty() && !raw.trim().is_empty() {
-            fixture.sections.push(Section {
-                path: DEFAULT_PATH.to_owned(),
-                text: String::new(),
-                expected: Expected::new(),
-                needles: BTreeMap::new(),
-            });
+            fixture.sections.push(Section::new(DEFAULT_PATH));
         }
         let Some(section) = fixture.sections.last_mut() else {
             continue;
@@ -182,6 +189,7 @@ fn compare_sections(
             path: &section.path,
             text: &section.text,
             location,
+            rust_version: fixture.rust_version.as_deref(),
         })
         .collect();
     let project = Project::build(&refs);
