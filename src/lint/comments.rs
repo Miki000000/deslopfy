@@ -5,6 +5,7 @@ use ra_ap_syntax::{
 };
 
 use super::Findings;
+use crate::config::Options;
 
 /// Issue references that record a marker's work as tracked: `#123`, or a number after these paths.
 const ISSUE_PATHS: [&str; 2] = ["/issues/", "/pull/"];
@@ -112,7 +113,7 @@ fn tracked_marker(tok: &SyntaxToken) -> bool {
             && comment_below(tok).is_some_and(|next| has_issue_number(next.text())))
 }
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options: &Options) {
     step_comments(cx, root);
     hedge_comments(cx, root);
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
@@ -173,7 +174,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
     for ((_, inner), (parent, lines)) in docs {
         check_doc(cx, inner, &parent, &lines, file_stem);
     }
-    plain_groups(cx, plain, extra_why);
+    plain_groups(cx, plain, &options.extra_why_words);
 }
 
 /// The prose of a `/* */` comment: delimiters and the leading `*` of each line removed.

@@ -37,6 +37,11 @@ pub struct Options {
     pub trusted_sql_wrappers: Vec<String>,
     /// `drop-call-result`: whether a dropped channel `send` is reported too.
     pub report_channel_sends: bool,
+    /// `redundant-comment`: whether comments in test code are left alone, where most of them
+    /// label test data.
+    pub redundant_comment_skip_tests: bool,
+    /// `blanket-expect`: whether attributes in test code are left alone.
+    pub blanket_expect_skip_tests: bool,
     /// `[options.<rule>]` tables of the project's own rules, as written; the rule's check reads
     /// its table through [`Options::custom`] and decides what its keys mean.
     custom: BTreeMap<String, toml::Table>,
@@ -52,6 +57,8 @@ impl Default for Options {
             bool_literal_skip_tests: true,
             trusted_sql_wrappers: Vec::new(),
             report_channel_sends: false,
+            redundant_comment_skip_tests: true,
+            blanket_expect_skip_tests: false,
             custom: BTreeMap::new(),
         }
     }
@@ -109,9 +116,11 @@ struct RawOptions {
     secret_in_debug: RawSecretInDebug,
     comment_without_why: RawCommentWithoutWhy,
     generic_error_message: RawGenericErrorMessage,
-    bool_literal_arg: RawBoolLiteralArg,
+    bool_literal_arg: RawSkipTests,
     sql_format: RawSqlFormat,
     drop_call_result: RawDropCallResult,
+    redundant_comment: RawSkipTests,
+    blanket_expect: RawBlanketExpect,
     #[serde(flatten)]
     custom: BTreeMap<String, toml::Table>,
 }
@@ -142,11 +151,11 @@ struct RawGenericErrorMessage {
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct RawBoolLiteralArg {
+struct RawSkipTests {
     skip_tests: bool,
 }
 
-impl Default for RawBoolLiteralArg {
+impl Default for RawSkipTests {
     fn default() -> Self {
         Self { skip_tests: true }
     }
@@ -164,6 +173,12 @@ struct RawDropCallResult {
     channel_sends: bool,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawBlanketExpect {
+    skip_tests: bool,
+}
+
 /// Every option table that is not a built-in rule's must name a rule of a custom check, and
 /// hold only the keys that rule declares, with the types it declares, or a typo would silently
 /// configure nothing.
@@ -174,7 +189,7 @@ fn check_custom_tables(options: &RawOptions, rules: &[RuleInfo]) -> Result<(), E
             .find(|rule| rule.name == name && !is_builtin(rule.name))
         else {
             return Err(Error::Setup(format!(
-                "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why, generic-error-message, bool-literal-arg, sql-format and drop-call-result options, and any other table must name a rule of your own checks"
+                "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why, generic-error-message, bool-literal-arg, sql-format, drop-call-result, redundant-comment and blanket-expect options, and any other table must name a rule of your own checks"
             )));
         };
         check_custom_options(rule, table)?;
@@ -288,6 +303,8 @@ impl Config {
             bool_literal_skip_tests: raw.options.bool_literal_arg.skip_tests,
             trusted_sql_wrappers: raw.options.sql_format.trusted_wrappers,
             report_channel_sends: raw.options.drop_call_result.channel_sends,
+            redundant_comment_skip_tests: raw.options.redundant_comment.skip_tests,
+            blanket_expect_skip_tests: raw.options.blanket_expect.skip_tests,
         };
         if config
             .options
@@ -502,18 +519,31 @@ mod tests {
             "no wrappers"
         );
         assert!(!defaults.options.report_channel_sends, "sends not reported");
+        assert!(
+            defaults.options.redundant_comment_skip_tests,
+            "comments in tests skipped"
+        );
+        assert!(
+            !defaults.options.blanket_expect_skip_tests,
+            "allows in tests reported"
+        );
         assert_eq!(
             defaults.options,
             super::Options::default(),
             "same as default"
         );
         let config = parse(
-            "[options.bool-literal-arg]\nskip-tests = false\n[options.sql-format]\ntrusted-wrappers = [\"Sql\"]\n[options.drop-call-result]\nchannel-sends = true\n",
+            "[options.bool-literal-arg]\nskip-tests = false\n[options.sql-format]\ntrusted-wrappers = [\"Sql\"]\n[options.drop-call-result]\nchannel-sends = true\n[options.redundant-comment]\nskip-tests = false\n[options.blanket-expect]\nskip-tests = true\n",
         )
         .expect("each key parses");
         assert!(!config.options.bool_literal_skip_tests, "skip-tests");
         assert_eq!(config.options.trusted_sql_wrappers, ["Sql"], "wrappers");
         assert!(config.options.report_channel_sends, "channel-sends");
+        assert!(
+            !config.options.redundant_comment_skip_tests,
+            "comment skip-tests"
+        );
+        assert!(config.options.blanket_expect_skip_tests, "allow skip-tests");
     }
 
     #[test]

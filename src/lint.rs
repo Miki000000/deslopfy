@@ -414,7 +414,7 @@ impl Check for Builtin {
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        comments::check(out, root, stem, &options.extra_why_words);
+        comments::check(out, root, stem, options);
         blocking::check(out, root, uses, file.file_facts(), file.path());
         policy::check(out, root, uses);
         naming::check(out, file);
