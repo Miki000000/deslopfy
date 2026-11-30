@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 42] = [
+pub const RULES: [RuleInfo; 44] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -242,7 +242,14 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "test-without-assertion",
         Tier::Core,
-        "a test that checks nothing and fails only if the code panics; assert on the result, or mark a smoke test in a `lint-allow`",
+        "a test with nothing that can fail (empty, literals, bindings, prints); assert on a result or delete it",
+        "a test that cannot fail proves nothing and gives false confidence",
+        "assert on a result, or delete the test",
+    ),
+    rule(
+        "smoke-test",
+        Tier::Default,
+        "a test that runs code but fails only if that code panics; assert on the result, or mark a smoke test in a `lint-allow`",
         "a test that only fails on a panic lets wrong results pass",
         "assert on the result, or mark a smoke test in a `lint-allow`",
     ),
@@ -293,7 +300,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "test-cannot-fail",
         Tier::Core,
-        "a test that can return before its asserts or assert only conditionally; make every path assert or panic",
+        "a test that can return before its asserts or assert only conditionally (an unconditional assert elsewhere, or a `skipping` notice before the return, excuses it); make every path assert or panic",
         "a path that skips the asserts lets the test pass without checking anything",
         "make every path assert or panic",
     ),
@@ -331,6 +338,13 @@ pub const RULES: [RuleInfo; 42] = [
         "a fixed temp path in a test; use a unique per-test directory",
         "a fixed path makes parallel tests and reruns collide",
         "use a unique per-test directory",
+    ),
+    rule(
+        "sleep-in-test",
+        Tier::OptIn,
+        "`thread::sleep` or `tokio::time::sleep` in a test; wait for the event itself",
+        "a fixed sleep is a guess at how long the code needs: slow when long, flaky when short",
+        "wait for the event itself (a channel, a join handle, `tokio::time::pause`)",
     ),
     rule(
         "secret-in-debug",

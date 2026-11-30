@@ -50,12 +50,30 @@ pub fn is_named(attr: &ast::Attr, name: &str) -> bool {
     head.is_some_and(|head| head == "cfg_attr") && tokens.iter().any(|tok| tok == name)
 }
 
-/// `#[test]`, `#[tokio::test]` (anything ending in `::test`), or a `cfg` that mentions `test`
+/// Attribute names (last path segment) that mark a function as a test.
+const TEST_ATTRS: [&str; 6] = [
+    "test",
+    "rstest",
+    "test_case",
+    "wasm_bindgen_test",
+    "quickcheck",
+    "proptest",
+];
+
+/// Whether the attribute's last path segment is one of the test attributes.
+#[must_use]
+pub fn is_test_marker(attr: &ast::Attr) -> bool {
+    path_of(attr)
+        .last()
+        .is_some_and(|last| TEST_ATTRS.contains(&last.as_str()))
+}
+
+/// `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]`, `#[wasm_bindgen_test]`,
+/// `#[quickcheck]`, `#[proptest]` (by the last path segment), or a `cfg` that mentions `test`
 /// outside a `not(..)`.
 #[must_use]
 pub fn is_test_attr(attr: &ast::Attr) -> bool {
-    let path = path_of(attr);
-    if path.last().is_some_and(|last| last == "test") {
+    if is_test_marker(attr) {
         return true;
     }
     let tokens = tokens_of(attr);

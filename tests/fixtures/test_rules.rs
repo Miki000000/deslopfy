@@ -270,3 +270,55 @@ fn names_its_dir() {
 fn not_a_test_either() {
     std::fs::write("/tmp/x", b"x");
 }
+
+#[test]
+fn unconditional_assert_excuses_the_extra_one() {
+    assert!(cfg.valid(), "valid");
+    if cfg!(windows) {
+        assert!(out.contains("\r\n"), "crlf");
+    }
+}
+
+#[test]
+fn unwrap_excuses_the_extra_one() {
+    let out = run().unwrap();
+    if out.long {
+        assert!(out.ok, "ok");
+    }
+}
+
+#[test]
+fn skip_when_the_shell_is_missing() {
+    if !installed("fish") {
+        eprintln!("skipping: fish is not installed");
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skip_with_println() -> Result<(), Failure> {
+    if !installed("fish") {
+        println!("Skip: no fish");
+        return Ok(());
+    }
+    assert!(run(), "runs");
+    Ok(())
+}
+
+//@ file: src/skips_bad.rs
+#[test]
+fn silent_return_is_not_a_skip() {
+    if !installed("fish") {
+        eprintln!("fish is missing");
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[rstest]
+fn rstest_conditional_assert() {
+    if let Some(found) = run() { //~ test-cannot-fail
+        assert_eq!(found, 1, "found");
+    }
+}

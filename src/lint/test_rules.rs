@@ -31,6 +31,26 @@ const DEFAULT_LIKE: [&str; 9] = [
 const CANNOT_FAIL_MSG: &str = "this can leave the test early or skip its assertions and still pass, so broken code goes unnoticed; use `let .. else { panic!(\"..\") }` or `.expect(\"..\")` (both allowed in tests) and assert in every branch";
 const ONE_TEST_TMP_MSG: &str = "a fixed name under the temp dir persists between runs, so a run that died leaves stale state behind, concurrent runs collide and a /tmp shared between users fails with EACCES; use a directory unique per run (`tempfile`)";
 const TMP_MSG: &str = "a fixed path under the temp dir is shared by every test and run, and `process::id()` is the same for all tests of one binary, so parallel tests race; use `tempfile`, or a directory named for this test plus `process::id()`, removed in a `Drop` guard";
+const NOTHING_TO_FAIL_MSG: &str = "nothing in this test can fail, so it passes whatever the code does; assert on a result (`assert_eq!`), or delete the test";
+const SMOKE_MSG: &str = "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`";
+const SLEEP_MSG: &str = "a fixed sleep is a guess at how long the code needs (slow when long, flaky when short); wait for the event itself (a channel, a join handle, `tokio::time::pause`)";
+const WIDE_PREFIXES: [&str; 4] = ["assert", "check", "verify", "expect_"];
+const RESULT_EXITS: [&str; 2] = ["ensure", "bail"];
+const SLEEPS: [[&str; 3]; 2] = [["std", "thread", "sleep"], ["tokio", "time", "sleep"]];
+const QUIET_MACROS: [&str; 12] = [
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "write",
+    "writeln",
+    "dbg",
+    "vec",
+    "stringify",
+    "concat",
+];
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
@@ -47,9 +67,11 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileF
     }
     cfg_in_production(cx, root);
     fixed_temp_paths(cx, root, uses, file.facts);
+    sleeps_in_tests(cx, root, uses);
 }
 
-/// Flags a test that nothing can fail: no assertion, no `unwrap`, no failing helper.
+/// Flags a test that can only fail by panicking in the code it runs (`smoke-test`), or that
+/// cannot fail at all (`test-without-assertion`). Assertion helpers of test libraries count.
 pub fn assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&CrateFacts>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let expects_panic =
@@ -64,18 +86,99 @@ pub fn assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&Crate
         let (Some(body), Some(name)) = (function.body(), function.name()) else {
             continue;
         };
-        if is_test_fn(&function)
-            && !expects_panic
-            && !can_fail(&body, returns_result)
-            && !calls_failing_helper(&body, facts)
+        if !is_test_fn(&function) || expects_panic || can_fail_widely(&body, returns_result, facts)
         {
-            cx.at(
-                start(name.syntax()),
-                "test-without-assertion",
-                "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`".into(),
-            );
+            continue;
         }
+        let (rule, message) = if runs_code(&body) {
+            ("smoke-test", SMOKE_MSG)
+        } else {
+            ("test-without-assertion", NOTHING_TO_FAIL_MSG)
+        };
+        cx.at(start(name.syntax()), rule, message.into());
     }
+}
+
+fn can_fail_widely(
+    body: &ast::BlockExpr,
+    returns_result: bool,
+    facts: Option<&CrateFacts>,
+) -> bool {
+    can_fail(body, returns_result)
+        || calls_failing_helper(body, facts)
+        || body.syntax().descendants().any(|node| {
+            wide_failure_point(&node, body, returns_result, facts)
+                && !is_spawned(&node)
+                && !in_empty_loop(&node)
+        })
+}
+
+/// Names that assert in test libraries (`check_file`, `verify_that`, `expect_stderr`), unless
+/// the crate defines one of that name itself: then the crate's facts decide.
+fn assertion_named(name: &str, facts: Option<&CrateFacts>) -> bool {
+    let named = WIDE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        && !name.starts_with("checked_");
+    named && facts.is_none_or(|facts| facts.functions_named(name) == 0)
+}
+
+fn wide_failure_point(
+    node: &SyntaxNode,
+    body: &ast::BlockExpr,
+    returns_result: bool,
+    facts: Option<&CrateFacts>,
+) -> bool {
+    if let Some(mac) = ast::MacroCall::cast(node.clone()) {
+        return macro_name(&mac).is_some_and(|name| {
+            name.contains("assert")
+                || assertion_named(&name, None)
+                || returns_result && RESULT_EXITS.contains(&name.as_str())
+                || facts.is_some_and(|facts| facts.macro_can_fail(&name))
+        });
+    }
+    if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        return method_name(&call).is_some_and(|name| assertion_named(&name, facts));
+    }
+    ast::CallExpr::cast(node.clone())
+        .and_then(|call| callee_name(&call))
+        .is_some_and(|name| assertion_named(&name, facts) || bound_to_assertion(body, &name, facts))
+}
+
+/// `let test = assert_de_tokens_error::<T>; test(..)`: a local name for an asserting function.
+fn bound_to_assertion(body: &ast::BlockExpr, name: &str, facts: Option<&CrateFacts>) -> bool {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|binding| {
+            matches!(binding.pat(), Some(ast::Pat::IdentPat(pat))
+                if pat.name().is_some_and(|bound| bound.text() == name))
+        })
+        .filter_map(|binding| binding.initializer())
+        .any(|init| {
+            matches!(init, ast::Expr::PathExpr(path) if path
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|target| assertion_named(target.text(), facts)))
+        })
+}
+
+/// Whether the body runs anything that could panic: a call, a method call or a macro outside
+/// the print/format family. Tuple-struct and variant constructors (`Ok(())`) run nothing.
+fn runs_code(body: &ast::BlockExpr) -> bool {
+    body.syntax()
+        .descendants()
+        .filter(|node| !in_empty_loop(node))
+        .any(|node| {
+            if let Some(mac) = ast::MacroCall::cast(node.clone()) {
+                return macro_name(&mac).is_some_and(|name| !QUIET_MACROS.contains(&name.as_str()));
+            }
+            if ast::MethodCallExpr::can_cast(node.kind()) {
+                return true;
+            }
+            ast::CallExpr::cast(node).is_some_and(|call| {
+                callee_name(&call).is_none_or(|name| !name.starts_with(char::is_uppercase))
+            })
+        })
 }
 
 /// Whether the test calls a function of the crate that can panic or assert, so the test can
@@ -88,16 +191,30 @@ fn calls_failing_helper(body: &ast::BlockExpr, facts: Option<&CrateFacts>) -> bo
         .any(|(qualifier, name)| facts.calls_failing_helper(qualifier.as_deref(), &name))
 }
 
+/// `std::thread::sleep(..)` or `tokio::time::sleep(..)` in test code, however imported.
+fn sleeps_in_tests(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+    let test_file = cx.is_test_file();
+    for call in root
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| test_file || attrs::in_test(call.syntax()))
+    {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let full = callee.path().and_then(|path| uses.resolve(&path));
+        if full.is_some_and(|full| SLEEPS.iter().any(|sleep| full == *sleep)) {
+            cx.at(start(call.syntax()), "sleep-in-test", SLEEP_MSG.into());
+        }
+    }
+}
+
 fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
 }
 
 pub fn is_test_fn(function: &ast::Fn) -> bool {
-    attrs::attrs_of(function.syntax()).any(|attr| {
-        attrs::path_of(&attr)
-            .last()
-            .is_some_and(|last| last == "test")
-    })
+    attrs::attrs_of(function.syntax()).any(|attr| attrs::is_test_marker(&attr))
 }
 
 fn macro_name(mac: &ast::MacroCall) -> Option<String> {
@@ -276,24 +393,49 @@ fn asserts_directly(branch: &SyntaxNode) -> bool {
     })
 }
 
+/// `eprintln!("skipping: ..")` right before the `return`: the way Rust skips a test at run time.
+fn announces_skip(exit: &ast::ReturnExpr) -> bool {
+    let stmt = exit
+        .syntax()
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::EXPR_STMT)
+        .unwrap_or_else(|| exit.syntax().clone());
+    stmt.prev_sibling().is_some_and(|previous| {
+        previous
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .filter(|mac| matches!(macro_name(mac).as_deref(), Some("println" | "eprintln")))
+            .filter_map(|mac| mac.token_tree())
+            .any(|text| {
+                text.syntax()
+                    .text()
+                    .to_string()
+                    .to_lowercase()
+                    .contains("skip")
+            })
+    })
+}
+
 fn early_return(node: &SyntaxNode, asserts: &[usize]) -> Vec<usize> {
     let Some(exit) = ast::ReturnExpr::cast(node.clone()) else {
         return Vec::new();
     };
     let quiet = exit.expr().is_none_or(|value| is_ok_literal(&value));
     let before_assert = asserts.iter().any(|at| *at > start(node));
-    if quiet && before_assert {
+    if quiet && before_assert && !announces_skip(&exit) {
         vec![start(node)]
     } else {
         Vec::new()
     }
 }
 
-fn half_if(node: &SyntaxNode) -> Vec<usize> {
+/// An `if` without `else` that asserts, in a test with no failure point outside such branches.
+fn half_if(node: &SyntaxNode, unconditional: bool) -> Vec<usize> {
     let Some(branch) = ast::IfExpr::cast(node.clone()) else {
         return Vec::new();
     };
-    let skips = branch.else_branch().is_none()
+    let skips = !unconditional
+        && branch.else_branch().is_none()
         && branch
             .then_branch()
             .is_some_and(|then| asserts_directly(then.syntax()));
@@ -318,6 +460,23 @@ fn trivial_arms(node: &SyntaxNode) -> Vec<usize> {
         .collect()
 }
 
+/// Whether some failure point runs on every pass of the test: not in a branch, loop or closure.
+fn asserts_unconditionally(root: &SyntaxNode) -> bool {
+    root.descendants().any(|node| {
+        failure_point(&node)
+            && straight(&node, root)
+            && !node
+                .ancestors()
+                .take_while(|ancestor| ancestor != root)
+                .any(|ancestor| {
+                    matches!(
+                        ancestor.kind(),
+                        SyntaxKind::IF_EXPR | SyntaxKind::MATCH_EXPR | SyntaxKind::LET_ELSE
+                    )
+                })
+    })
+}
+
 fn cannot_fail(cx: &mut Findings<'_>, body: &ast::BlockExpr) {
     let root = body.syntax();
     let asserts: Vec<usize> = root
@@ -325,13 +484,14 @@ fn cannot_fail(cx: &mut Findings<'_>, body: &ast::BlockExpr) {
         .filter(is_assertion)
         .map(|node| start(&node))
         .collect();
+    let unconditional = asserts_unconditionally(root);
     let skipped = root
         .descendants()
         .filter(|node| straight(node, root))
         .flat_map(|node| {
             [
                 early_return(&node, &asserts),
-                half_if(&node),
+                half_if(&node, unconditional),
                 trivial_arms(&node),
             ]
             .concat()
@@ -446,7 +606,7 @@ fn fixed_truth(expr: &ast::Expr) -> Option<bool> {
 fn is_trybuild(call: &ast::CallExpr) -> bool {
     call.expr().is_some_and(|callee| {
         let text = callee.syntax().text().to_string();
-        text.starts_with("trybuild::") || text == "TestCases::new"
+        text.starts_with("trybuild::") || text.starts_with("trycmd::") || text == "TestCases::new"
     })
 }
 
