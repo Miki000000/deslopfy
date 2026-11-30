@@ -24,6 +24,15 @@ fn write_stream() {
 /// This should work with any reader, hopefully
 fn documented() {}
 
+fn requirements() {
+    // callers should work with the raw bytes
+    a();
+    // the client should work offline
+    b();
+    // should work around the kernel bug by retrying
+    c();
+}
+
 fn prose() {
     // we hold the lock because the writer may run
     lock();

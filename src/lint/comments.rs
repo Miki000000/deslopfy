@@ -521,6 +521,16 @@ const HEDGE_PHRASES: [&[&str]; 9] = [
     &["should", "work"],
 ];
 
+/// What can follow `should work` when it states a requirement (`should work with raw bytes`,
+/// `should work offline`) and not a hope that the code runs.
+const REQUIREMENT_WORDS: [&str; 6] = ["with", "around", "on", "in", "as", "offline"];
+
+/// `should work` followed by one of [`REQUIREMENT_WORDS`] is a requirement on the code, not a
+/// doubt about it.
+fn is_requirement(phrase: &[&str], next: Option<&&str>) -> bool {
+    phrase == ["should", "work"] && next.is_some_and(|word| REQUIREMENT_WORDS.contains(word))
+}
+
 const HEDGE_MSG: &str = "this comment doubts its own code, so it ships unchecked; verify it, then say what is known (or delete the hedge)";
 
 /// `//` comments with a hedge, outside tests: a test comment saying what "should work" states an
@@ -540,9 +550,12 @@ fn hedge_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .split(|ch: char| !ch.is_alphanumeric() && ch != '\'')
             .filter(|word| !word.is_empty())
             .collect();
-        let hedged = HEDGE_PHRASES
-            .iter()
-            .any(|phrase| words.windows(phrase.len()).any(|window| window == *phrase));
+        let hedged = HEDGE_PHRASES.iter().any(|phrase| {
+            (0..words.len()).any(|at| {
+                words.get(at..at + phrase.len()) == Some(*phrase)
+                    && !is_requirement(phrase, words.get(at + phrase.len()))
+            })
+        });
         if hedged {
             cx.at(
                 tok.text_range().start().into(),
