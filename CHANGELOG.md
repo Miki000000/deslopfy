@@ -23,6 +23,13 @@
 - The summary line is `<name>: N violation(s) in K of M file(s)` (K files with findings, M checked); every line the CLI prefixes with the tool name uses the binary's name.
 - `--changed-since <rev>` compares against the merge base (`git diff --merge-base`, git 2.30+), so lines only the base branch changed are not "changed".
 - Public API: `deslopfy::Error` gains a `Baseline` variant; `workspace::Workspace` gains `unreadable`, and `workspace::exclude` became `Workspace::exclude`.
+- `opaque-error-type` is reported only on the error of a `Result` in the return type of a plain `pub` fn or method; trait bounds, fields, aliases, parameters, locals, `pub(crate)` and private fns are no longer reported.
+- `ignored-task-result` also reports `let _ = tokio::spawn(..)`, `drop(handle)` of a spawned or `JoinHandle`-typed handle, a bare `std::thread::spawn` closure known to return a `Result`, and `spawn_blocking` closures known to return a `Result` whose handle or awaited value is dropped.
+- `http-no-timeout`: `.connect_timeout(..)` alone no longer counts as a timeout (it does not bound a hung response); `.timeout(..)` and `.read_timeout(..)` do.
+- `debug-print-leftover` reports `dbg!` outside tests, and messages opening with the word `debug` (any case, no colon needed).
+- `test-cannot-fail` no longer reports an early `return` guarded by an environment condition (`cfg!`, `env!`, `env::var`, a `has_*`/`is_*` free function, or a call named `*supports*`, `*available*`, `*installed*`, `*exists*`, `*enabled*`, `*version*`, also inside `matches!`): it is a run-time skip. A method such as `outcome.is_ready()` is still reported.
+- `narrative-comment` reports `as requested` when the comment opens with it and `by` does not follow, or when the comment also has an edit verb (`added`, `changed`, `removed`, `renamed`, `updated`, `moved`, `fixed`, `refactored`); `bind the key as requested` and `as requested by the client` are not reported.
+- `blocking-transitive` reports one finding per blocking call per async function: repeated calls to the same callee (same spelling) reaching the same blocking leaf give one finding on the first call, and the message counts the extra call sites.
 
 ### Added
 - Custom rules: `Check::macro_arms` returning `MacroArms::Read` runs the check on each `macro_rules!` arm too (`SourceFile::is_macro_arm`); `CrateFacts::function_returns_result`, `method_returns_result`, `functions_named` and `diverges` are public; `[options.<custom-rule>]` tables reach the check through `Options::custom`, and `deslopfy::toml` is re-exported.
@@ -88,6 +95,27 @@
 - A `lint-allow` above `#[test]`, `#[derive]` or any attribute covers the attributes down to the item's first line, so it reaches findings reported on the item's name; "suppresses nothing" uses the same range.
 - A panicking custom check prints only the clean error (with `file:line` of the panic); the default hook and backtrace return when `RUST_BACKTRACE` is set.
 - A non-UTF-8 `.rs` file no longer aborts the run: it is skipped with a stderr warning, and `paths.exclude` is applied before files are read. A malformed `deslopfy-baseline.toml` names itself and says to run `cargo deslopfy baseline`; a failed JSON report write is reported as an output-stream I/O error.
+- `log-without-cause` no longer reports `Err(_err) => debug!("..{}", _err)`: an underscore binding the branch reads (argument, inline `{_err}` capture, nested macro) is a cause that is logged. It skips `Err(_)` when the scrutinee calls a crate function or method whose every definition returns `Result<_, E>` with `E` equal to `Self` or to the written type of one of its parameters (the value handed back).
+- `if-let-ok-without-else` no longer reports an environment lookup (`var`/`var_os` with one argument, function or method of any type) unless the chain parses the value; this also applies to `result-to-default`, where a crate method `var(name)` with no parse is now unreported.
+- `sleep-in-test` no longer reports sleeps under a paused clock (`#[tokio::test(start_paused = true)]`, or `tokio::time::pause()` earlier in the same test), a sleep inside a closure, async block or task handed to `service_fn`, `spawn`, `spawn_blocking`, `spawn_local` or `thread::spawn` (also as a method: `set.spawn(..)`), or a sleep that paces a polling loop (a `while`, or a `loop`/`for` containing `break`, `return` or a comparison).
+- `hardcoded-secret` no longer reports names ending in `_group`, `_field` or `_param` (besides the existing label words), values that are one lowercase word, key paths of lowercase letters, digits and `._/-` (`db.password`, `auth/token`) or the name itself; a bare `token` needs a qualifier (`auth`, `api`, ..) as in `secret-in-debug`. Mixed-case values with `/` or `.` (AWS secrets, JWTs) are still reported.
+- `shell-format` is not reported when every interpolated value is a literal or a `SCREAMING_CASE` constant; it finds a command line built earlier in a `let` and passed later to `.arg(..)`, and shells named by full path (`/bin/sh`, `/bin/bash`, `/usr/bin/env bash`).
+- `sql-format` does not report a `format!` bound to a variable when every later use is an argument of a trusted wrapper (`AssertSqlSafe`, `trusted-wrappers`), nor values that are a call to a same-file function that only builds text (with literal or constant arguments) or a macro call with only literal arguments.
+- `secret-in-debug` skips `Path`/`PathBuf` fields (also inside `Option`, `Box`, references) and names ending in `_file`, `_path` or `_dir`.
+- `http-no-timeout` does not report a client when every request made with it in the same function sets `.timeout(..)`; a client that is returned, stored or passed on is still reported.
+- `blocking-transitive` skips files under a module directory or file named `test`, `tests` or `testing` (test helpers block on purpose).
+- `blocking-fs-probe` ignores a probe-named method called with arguments (`desc.exists(&cfg)`), and treats `is_file`/`is_dir`/`is_symlink` on a value bound from a `metadata(..)`/`symlink_metadata(..)` result (through `.await`, `?`, `unwrap`/`expect`/`ok`) as a memory read.
+- `tautological-assert`: `assert_eq!(a, a)` is not reported in a test named for equality (`eq`, `partial_eq`, `equality`, `reflexive`) or that also compares the operand with another value.
+- `masked-test-failure`: a default (`unwrap_or*`, `map_or`) on a plain field or variable is an `Option` read, not a failed call; it is reported only when a call precedes it.
+- `silenced-dead-code` no longer says an `allow(dead_code)` on an enum, struct or union "suppresses nothing" unless every variant is constructed and every field read in the crate; it stays silent when the item, an enclosing item, or a mention of it in the same file is under `#[cfg(..)]`/`#[cfg_attr(..)]` (other than `test`), and when the allow states a reason (`reason = ".."`, or a comment on the attribute's line or the line above).
+- `unused-underscore-param`: a parameter typed by a generic of its own function (`_f: F`, `_f: &F`) is no longer reported.
+- `narrative-comment`: `Previously ..` is not reported in test code or when `would` follows.
+- `version-suffix-ident` is not reported when the item's doc mentions the same version token, `legacy`, `format`, `protocol` or `API`.
+- `select-timer-reset` is not reported when every other arm of the `select!` is a notification or signal (a call whose last name is `notified`, `changed`, `cancelled`, `interrupt`, `backed_off` or ends in `_requested`); one frequent arm (`recv()`, `next()`, `read`) keeps the finding.
+- `flattened-error` does not report `map_err` closures that build a `syn::Error`, nor `format!("{e:#}")` (it keeps the chain of causes).
+- `comment-without-why` no longer reports comments opening with `NOTE:`/`NOTE(..)` (any case) or stating constraint or intent: `must`, `need(s/ed)`, `required`, `requires`, `guarantee(s)`, `invariant`, `ensure(s)`, `make sure`, `to avoid`, `in order to`, `so that`.
+- `magic-number` does not report a literal with a trailing `//` comment on its line, a literal that is the whole value (or sole constructor argument) of a `match` arm whose pattern is a variant path, tuple/record variant or literal, or a literal argument of a call, variant or method whose name contains `percent`.
+
 
 ## 0.3.0
 
