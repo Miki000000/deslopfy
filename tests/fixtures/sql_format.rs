@@ -1,4 +1,5 @@
 //@ rules: sql-format
+//@ config: options.sql-format.trusted-wrappers = ["Sql"]
 //@ file: src/store.rs
 const COOKIE_HOST: &str = ".youtube.com";
 
@@ -70,6 +71,32 @@ fn ui_text(source: &str, version: &str, name: &str) {
 fn other_macros(name: &str) {
     println!("SELECT a FROM t WHERE name = '{name}'");
     let plain = "SELECT a FROM t WHERE name = ?";
+}
+
+fn trusted(name: &str) {
+    let marked = AssertSqlSafe(format!("SELECT a FROM t WHERE name = '{name}'"));
+    let pathed = sqlx::AssertSqlSafe(format!("DELETE FROM {name}"));
+    let own = Sql(format!("DELETE FROM {name}"));
+    let other = Untrusted(format!("DELETE FROM {name}")); //~ sql-format
+    let beside = AssertSqlSafe(run(format!("DELETE FROM {name}"))); //~ sql-format
+}
+
+fn fragments(name: &str, a: &str, b: &str, u: &str) {
+    let and = format!(" AND name = '{}'", name); //~ sql-format
+    let named = format!(" WHERE name = '{name}'"); //~ sql-format
+    let like = format!(" OR name LIKE '{name}'"); //~ sql-format
+    let set = format!("SET name <> '{name}'"); //~ sql-format
+    let prose = format!("expected '{}' or '{}'", a, b);
+    let logline = format!("user='{}' action='{}'", u, a);
+    let escaped = format!(" AND name = '{{}}'");
+    let bound = format!(" AND name = {}", a);
+}
+
+#[test]
+fn cleanup() {
+    let table = "t";
+    let drop = format!("DROP TABLE {table}; DELETE FROM {table} WHERE id = {table}");
+    let fragment = format!(" AND name = '{table}'");
 }
 
 //@ file: src/clean.rs

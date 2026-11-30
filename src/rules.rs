@@ -349,9 +349,9 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "secret-in-debug",
         Tier::Default,
-        "a secret-named field under derived `Debug`; implement `Debug` by hand or use a secret type",
-        "derived `Debug` prints the secret into logs and panics",
-        "implement `Debug` by hand or use a secret type",
+        "a secret-named field, or a secret-named tuple struct over text, under derived `Debug`; implement `Debug` by hand or use a secret type",
+        "derived `Debug` prints the secret into logs and panics; a `token` counts only with a qualifier or a text type, and flag or count types do not",
+        "implement `Debug` by hand, hide the field with `#[debug(skip)]`, or use a secret type",
     ),
     rule(
         "select-timer-reset",
@@ -384,9 +384,23 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "sql-format",
         Tier::Default,
-        "SQL built with `format!` interpolation; bind parameters instead",
-        "interpolated values open the query to SQL injection",
+        "SQL built with `format!` interpolation, also a `WHERE`/`AND`/`SET` fragment with a quoted value; bind parameters instead",
+        "interpolated values open the query to SQL injection; `AssertSqlSafe(..)` and trusted wrappers are skipped, and so are tests",
         "bind parameters instead",
+    ),
+    rule(
+        "shell-format",
+        Tier::OptIn,
+        "a shell command line built with `format!` interpolation; run the program directly with `.arg(value)`",
+        "an interpolated value becomes shell syntax, which allows command injection",
+        "run the program directly with separate `.arg(value)` calls",
+    ),
+    rule(
+        "hardcoded-secret",
+        Tier::OptIn,
+        "a string literal given to a secret-named `const`, `static`, `let` or field; read it from the environment or a secret store",
+        "the secret ships in the binary and stays in the repository's history",
+        "read it from the environment or a secret store",
     ),
     rule(
         "partial-cmp-unwrap",
