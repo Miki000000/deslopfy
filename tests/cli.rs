@@ -44,19 +44,17 @@ mod tests {
                 .expect("cargo-deslopfy runs")
         }
 
-        /// Runs a built example binary, which is `cargo-deslopfy` plus one custom check.
+        /// Runs an example, which is `cargo-deslopfy` plus one custom check. `cargo test` builds
+        /// a `test = true` example only as a test harness, so `cargo run` builds the binary.
         fn run_example(&self, example: &str, args: &[&str]) -> Output {
-            let bin = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"));
-            Command::new(
-                bin.parent()
-                    .expect("the binary is in a directory")
-                    .join("examples")
-                    .join(example),
-            )
-            .args(args)
-            .current_dir(&self.dir)
-            .output()
-            .expect("the example runs")
+            Command::new(env!("CARGO"))
+                .args(["run", "--quiet", "--locked", "--manifest-path"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .args(["--example", example, "--"])
+                .args(args)
+                .current_dir(&self.dir)
+                .output()
+                .expect("the example runs")
         }
     }
 

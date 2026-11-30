@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. Run tools through a dev shell that has the toolchain: `nix develop /home/miki/projects/personal/ytmusic-tui -c <cmd>` (there is no flake here).
+Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. The toolchain is pinned in `rust-toolchain.toml` (the MSRV, 1.98) and rustup picks it up; without rustup, set `DESLOPFY_DEVSHELL` to a nix dev shell and the pre-commit hook runs in it.
 
 ## Done means green
 

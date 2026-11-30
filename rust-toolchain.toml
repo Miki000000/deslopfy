@@ -1,0 +1,5 @@
+# The MSRV: the pinned ra_ap_syntax needs 1.98, and pinning it here keeps the MSRV tested.
+[toolchain]
+channel = "1.98"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

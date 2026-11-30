@@ -2,9 +2,10 @@
 # Every check a commit must pass: a commit that fails any of them never lands.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-# There is no flake here; the toolchain comes from the dev shell of a sibling checkout.
-if [ -z "${IN_NIX_SHELL:-}" ]; then
-  exec nix develop "${DESLOPFY_DEVSHELL:-/home/miki/projects/personal/ytmusic-tui}" -c "$0" "$@"
+# The toolchain comes from rust-toolchain.toml via rustup; DESLOPFY_DEVSHELL names a nix dev
+# shell to run in instead, for machines without rustup.
+if [ -n "${DESLOPFY_DEVSHELL:-}" ] && [ -z "${IN_NIX_SHELL:-}" ]; then
+  exec nix develop "$DESLOPFY_DEVSHELL" -c "$0" "$@"
 fi
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings

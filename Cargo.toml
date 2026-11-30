@@ -2,7 +2,7 @@
 name = "deslopfy"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 description = "Deterministic linter for the AI slop and bug-prone choices that rustc and clippy do not catch"
 repository = "https://github.com/Miki000000/deslopfy"
