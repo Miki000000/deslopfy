@@ -66,6 +66,20 @@ const WHY_WORDS: [&str; 24] = [
     "weil",
     "sonst",
 ];
+/// The constraint words of `WHY_WORDS`, which stop being reasons when they only head a label.
+const CONSTRAINT_WORDS: [&str; 11] = [
+    "must",
+    "need",
+    "needs",
+    "needed",
+    "required",
+    "requires",
+    "guarantee",
+    "guarantees",
+    "invariant",
+    "ensure",
+    "ensures",
+];
 /// A comment that opens with one of these states its reason by convention (a safety argument,
 /// a known limit, a measured cost, an invariant), so it needs no `because`.
 const REASON_TAGS: [&str; 4] = ["SAFETY:", "shortcut:", "PERF:", "INVARIANT:"];
@@ -352,13 +366,31 @@ fn is_argument_name(comment: &PlainComment) -> bool {
 /// Whether a comment's text gives a reason; shared with the rules that accept a comment as the
 /// reason for something, so "a reason" means one thing.
 pub fn states_why(prose: &str, extra_why: &[String]) -> bool {
-    words(prose).iter().any(|word| {
+    let all = words(prose);
+    let label = usize::from(opens_with_label(prose, &all));
+    all.iter().skip(label).any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
     }) || {
-        let spaced = words(prose).join(" ");
+        let spaced = all.join(" ");
         WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
     } || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
         || is_note(prose)
+}
+
+/// `Required, with equals` and a lone `Required.` name a case; the word is no reason there.
+fn opens_with_label(prose: &str, words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !CONSTRAINT_WORDS.contains(&first.as_str()) {
+        return false;
+    }
+    let rest = prose
+        .trim_start()
+        .get(first.len()..)
+        .unwrap_or("")
+        .trim_end();
+    rest.is_empty() || rest == "." || rest.starts_with(',')
 }
 
 fn is_note(prose: &str) -> bool {
