@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use ra_ap_syntax::{
@@ -5,6 +6,7 @@ use ra_ap_syntax::{
 };
 
 use super::Findings;
+use super::hygiene::has_phrase;
 use crate::config::Options;
 
 /// Issue references that record a marker's work as tracked: `#123`, or a number after these paths.
@@ -22,6 +24,36 @@ const GENERIC: &[&str] = &[
     "function", "method", "trait", "module", "item", "default", "instance", "helper",
 ];
 const MARKERS: [&str; 4] = ["TODO", "FIXME", "XXX", "HACK"];
+/// Portuguese labels that are ordinary words in prose (`o status PENDENTE aguarda`), so they mark
+/// deferred work only as a label directly followed by a colon, with or without a name in
+/// parentheses.
+const LABELED_MARKERS: [&str; 2] = ["FAZER", "PENDENTE"];
+/// Portuguese words no English comment or identifier uses; one of them marks a comment as
+/// Portuguese, which is what lets [`PT_SHARED_WORDS`] count as stopwords there.
+const PT_SIGNAL_WORDS: [&str; 7] = ["um", "uma", "ao", "pelo", "pela", "para", "que"];
+/// Portuguese function words that are also English words or tokens (`no`, `do`, `os`, `I/O`,
+/// `de-`), so they are stopwords only in a comment marked Portuguese, otherwise `// no timeout`
+/// above `let timeout = None;` would turn into a finding.
+const PT_SHARED_WORDS: [&str; 13] = [
+    "o", "os", "as", "da", "das", "de", "do", "dos", "em", "na", "no", "com", "e",
+];
+/// The commonest verbs of Portuguese code comments, read as the English word identifiers use.
+/// A key without accent that is an English word (`le` is little-endian) stays out of the table.
+const PT_VERBS: [(&str, &str); 13] = [
+    ("lê", "read"),
+    ("ler", "read"),
+    ("escreve", "write"),
+    ("grava", "write"),
+    ("abre", "open"),
+    ("fecha", "close"),
+    ("cria", "create"),
+    ("envia", "send"),
+    ("retorna", "return"),
+    ("carrega", "load"),
+    ("salva", "save"),
+    ("apaga", "delete"),
+    ("deleta", "delete"),
+];
 /// Compound operators come before their single-character parts, which they contain.
 const OPERATOR_WORDS: [(&str, &str); 12] = [
     ("+=", " increment add "),
@@ -37,10 +69,10 @@ const OPERATOR_WORDS: [(&str, &str); 12] = [
     ("/", " divide divided over quotient "),
     ("%", " modulo mod remainder "),
 ];
-/// English, plus the unambiguous reason words of Portuguese and Spanish (`porque`, `pois`,
-/// `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`), the languages
-/// teams most often comment in; `extra-why-words` adds the rest.
-const WHY_WORDS: [&str; 24] = [
+/// English, plus the unambiguous reason and constraint words of Portuguese (`porque`, `pois`,
+/// `senão`, `garante`, `precisa`, `evita`), French (`parce`, `puisque`, `sinon`) and German
+/// (`weil`, `sonst`), the languages teams most often comment in; `extra-why-words` adds the rest.
+const WHY_WORDS: [&str; 36] = [
     "must",
     "need",
     "needs",
@@ -52,6 +84,10 @@ const WHY_WORDS: [&str; 24] = [
     "invariant",
     "ensure",
     "ensures",
+    "avoid",
+    "avoids",
+    "prevent",
+    "prevents",
     "because",
     "since",
     "so",
@@ -60,6 +96,14 @@ const WHY_WORDS: [&str; 24] = [
     "porque",
     "pois",
     "senão",
+    "garante",
+    "garantem",
+    "precisa",
+    "precisam",
+    "obrigatório",
+    "obrigatória",
+    "evita",
+    "invariante",
     "parce",
     "puisque",
     "sinon",
@@ -73,6 +117,15 @@ const REASON_TAGS: [&str; 4] = ["SAFETY:", "shortcut:", "PERF:", "INVARIANT:"];
 const NOTE_TAG: &str = "note";
 /// Phrases of constraint or intent whose words alone are not reasons.
 const WHY_PHRASES: [&str; 5] = ["in case", "make sure", "to avoid", "in order to", "so that"];
+/// The Portuguese phrases, matched on whole words so `compara que` is not `para que` and
+/// `para quem` is not either.
+const PT_WHY_PHRASES: [&[&str]; 5] = [
+    &["para", "que"],
+    &["pra", "que"],
+    &["por", "causa"],
+    &["caso", "contrário"],
+    &["não", "pode"],
+];
 
 const WHY_MSG: &str = "comment says what the code does, not why, so it rots when the code changes; delete it, or keep only a reason, constraint or workaround the code cannot show";
 const REDUNDANT_COMMENT_MSG: &str = "comment restates the code next to it and will drift from it; delete it, or rename or extract a function so the code explains itself";
@@ -129,6 +182,32 @@ fn tracked_marker(tok: &SyntaxToken) -> bool {
             && comment_below(tok).is_some_and(|next| has_issue_number(next.text())))
 }
 
+/// The marker word of a comment, whether a bare English one or a Portuguese label.
+fn deferred_marker(raw: &str) -> Option<&str> {
+    raw.split(|ch: char| !ch.is_alphanumeric())
+        .find(|word| MARKERS.contains(word))
+        .or_else(|| {
+            LABELED_MARKERS
+                .into_iter()
+                .find(|label| is_label(raw, label))
+        })
+}
+
+fn is_label(raw: &str, label: &str) -> bool {
+    raw.match_indices(label).any(|(at, _)| {
+        let starts_word = raw
+            .get(..at)
+            .and_then(|before| before.chars().next_back())
+            .is_none_or(|ch| !ch.is_alphanumeric());
+        let after = raw.get(at + label.len()..).unwrap_or_default();
+        let named = after
+            .strip_prefix('(')
+            .and_then(|rest| rest.split_once(')'))
+            .is_some_and(|(_, tail)| tail.starts_with(':'));
+        starts_word && (after.starts_with(':') || named)
+    })
+}
+
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options: &Options) {
     step_comments(cx, root);
     hedge_comments(cx, root);
@@ -143,11 +222,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options:
         let offset: usize = tok.text_range().start().into();
         let line = cx.line_of(offset);
         let in_test = tok.parent().is_some_and(|parent| cx.in_test(&parent));
-        if let Some(marker) = raw
-            .split(|ch: char| !ch.is_alphanumeric())
-            .find(|word| MARKERS.contains(word))
-            .filter(|_| !tracked_marker(&tok))
-        {
+        if let Some(marker) = deferred_marker(raw).filter(|_| !tracked_marker(&tok)) {
             cx.diag(line, "todo-marker", format!("`{marker}` marks deferred work in a comment, which gets forgotten; finish it now or delete the comment"));
         }
         if is_doc(raw) {
@@ -321,15 +396,63 @@ fn stem(word: &str) -> &str {
 fn stems(text: &str) -> Vec<String> {
     words(text)
         .iter()
-        .map(|word| stem(word).to_owned())
+        .map(|word| stem(&fold(word)).to_owned())
         .collect()
 }
 
+/// Portuguese accents folded away, so `usuário` in a comment meets `usuario` in code.
+const fn fold_char(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ã' => 'a',
+        'é' | 'ê' => 'e',
+        'í' => 'i',
+        'ó' | 'ô' | 'õ' => 'o',
+        'ú' | 'ü' => 'u',
+        'ç' => 'c',
+        other => other,
+    }
+}
+
+/// Borrowed when there is nothing to fold, which is every word of an English comment.
+fn fold(word: &str) -> Cow<'_, str> {
+    if word.is_ascii() {
+        Cow::Borrowed(word)
+    } else {
+        Cow::Owned(word.chars().map(fold_char).collect())
+    }
+}
+
+fn is_portuguese(tokens: &[String]) -> bool {
+    tokens.iter().any(|word| {
+        PT_SIGNAL_WORDS.contains(&word.as_str())
+            || PT_VERBS.iter().any(|(verb, _)| *verb == word.as_str())
+    })
+}
+
+fn english_verb(word: String, portuguese: bool) -> String {
+    if !portuguese {
+        return word;
+    }
+    PT_VERBS
+        .iter()
+        .find(|(verb, _)| *verb == word)
+        .map_or(word, |(_, english)| (*english).to_owned())
+}
+
+fn is_stopword(word: &str, portuguese: bool) -> bool {
+    STOPWORDS.contains(&word)
+        || GENERIC.contains(&word)
+        || (portuguese && (PT_SIGNAL_WORDS.contains(&word) || PT_SHARED_WORDS.contains(&word)))
+}
+
 fn prose_words(text: &str) -> Vec<String> {
-    words(text)
+    let tokens = words(text);
+    let portuguese = is_portuguese(&tokens);
+    tokens
         .into_iter()
-        .filter(|word| !STOPWORDS.contains(&word.as_str()) && !GENERIC.contains(&word.as_str()))
-        .map(|word| stem(&word).to_owned())
+        .map(|word| english_verb(word, portuguese))
+        .filter(|word| !is_stopword(word, portuguese))
+        .map(|word| stem(&fold(&word)).to_owned())
         .collect()
 }
 
@@ -350,12 +473,19 @@ fn is_argument_name(comment: &PlainComment) -> bool {
 }
 
 fn states_why(prose: &str, extra_why: &[String]) -> bool {
-    words(prose).iter().any(|word| {
+    let tokens = words(prose);
+    let word_why = tokens.iter().any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
-    }) || {
-        let spaced = words(prose).join(" ");
-        WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
-    } || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
+    });
+    let phrase_why = PT_WHY_PHRASES
+        .iter()
+        .any(|phrase| has_phrase(&tokens, phrase));
+    if word_why || phrase_why {
+        return true;
+    }
+    let spaced = tokens.join(" ");
+    WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
+        || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
         || is_note(prose)
 }
 
@@ -670,9 +800,11 @@ fn step_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
     }
 }
 
-/// Whole phrases of an author doubting their own code. A single hedge word in a sentence is
-/// prose; these say the code was not checked.
-const HEDGE_PHRASES: [&[&str]; 9] = [
+/// Whole phrases of an author doubting their own code, in English and Portuguese. A single hedge
+/// word in a sentence is prose; these say the code was not checked. `might not` and `in theory`
+/// are not here alone: they mostly state a fact about the world, so only `might not work`,
+/// `works in theory` and the Portuguese forms that name the code are phrases.
+const HEDGE_PHRASES: [&[&str]; 20] = [
     &["hopefully"],
     &["i", "think"],
     &["i", "believe"],
@@ -680,18 +812,41 @@ const HEDGE_PHRASES: [&[&str]; 9] = [
     &["seems", "to", "work"],
     &["probably", "works"],
     &["might", "not", "work"],
+    &["works", "in", "theory"],
     &["fingers", "crossed"],
     &["should", "work"],
+    &["acho", "que"],
+    &["não", "sei", "se"],
+    &["deve", "funcionar"],
+    &["parece", "funcionar"],
+    &["talvez", "funcione"],
+    &["talvez", "não", "funcione"],
+    &["talvez", "dê", "certo"],
+    &["espero", "que"],
+    &["funciona", "teoricamente"],
+    &["teoricamente", "funciona"],
 ];
+
+/// A phrase that doubts the code only as the end of a comment: `se der certo, grava o cache` is
+/// a condition of the logic, `isso resolve, se der certo` is a hope.
+const HEDGE_ENDING: [&str; 3] = ["se", "der", "certo"];
 
 /// What can follow `should work` when it states a requirement (`should work with raw bytes`,
 /// `should work offline`) and not a hope that the code runs.
 const REQUIREMENT_WORDS: [&str; 6] = ["with", "around", "on", "in", "as", "offline"];
 
-/// `should work` followed by one of [`REQUIREMENT_WORDS`] is a requirement on the code, not a
-/// doubt about it.
+/// The same for `deve funcionar` (`deve funcionar com bytes brutos`).
+const PT_REQUIREMENT_WORDS: [&str; 7] = ["com", "em", "sem", "como", "no", "na", "offline"];
+
+/// `should work` or `deve funcionar` followed by one of its requirement words is a requirement
+/// on the code, not a doubt about it.
 fn is_requirement(phrase: &[&str], next: Option<&&str>) -> bool {
-    phrase == ["should", "work"] && next.is_some_and(|word| REQUIREMENT_WORDS.contains(word))
+    let allowed: &[&str] = match phrase {
+        ["should", "work"] => &REQUIREMENT_WORDS,
+        ["deve", "funcionar"] => &PT_REQUIREMENT_WORDS,
+        _ => return false,
+    };
+    next.is_some_and(|word| allowed.contains(word))
 }
 
 const HEDGE_MSG: &str = "this comment doubts its own code, so it ships unchecked; verify it, then say what is known (or delete the hedge)";
@@ -718,7 +873,7 @@ fn hedge_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
                 words.get(at..at + phrase.len()) == Some(*phrase)
                     && !is_requirement(phrase, words.get(at + phrase.len()))
             })
-        });
+        }) || words.ends_with(&HEDGE_ENDING);
         if hedged {
             cx.at(
                 tok.text_range().start().into(),

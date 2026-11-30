@@ -197,7 +197,7 @@ pub const RULES: [RuleInfo; 50] = [
     rule(
         "todo-marker",
         Tier::Default,
-        "`TODO`/`FIXME`/`XXX`/`HACK` in a comment without an issue reference; finish the work or delete the comment",
+        "`TODO`/`FIXME`/`XXX`/`HACK`, or a `FAZER:`/`PENDENTE:` label, in a comment without an issue reference; finish the work or delete the comment",
         "a marker without an issue number records work nobody tracks and is rarely done",
         "finish the work or delete the comment",
     )
