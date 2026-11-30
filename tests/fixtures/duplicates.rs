@@ -1,4 +1,4 @@
-//@ rules: duplicate-fn-body
+//@ rules: duplicate-fn-body, lint-allow
 //@ file: src/lib.rs
 mod other;
 
@@ -48,6 +48,33 @@ fn different_method(values: &[u32], name: &str) -> u32 {
         }
     }
     if name.is_empty() { acc } else { acc + name.chars().count() as u32 }
+}
+
+/// Documented copy: the finding lands on the `fn` line, not on this doc.
+fn documented_copy(values: &[u32], tag: &str) -> u32 { //~ duplicate-fn-body: `total_for` at src/lib.rs:3
+    let mut sum = 0;
+    for value in values {
+        if *value > 10 {
+            sum += value * 2;
+        } else {
+            sum += 1;
+        }
+    }
+    if tag.is_empty() { sum } else { sum + tag.len() as u32 }
+}
+
+// lint-allow(duplicate-fn-body): kept in sync by hand with the first copy
+/// Documented copy with an allow above the doc.
+fn allowed_copy(values: &[u32], word: &str) -> u32 {
+    let mut count = 0;
+    for value in values {
+        if *value > 10 {
+            count += value * 2;
+        } else {
+            count += 1;
+        }
+    }
+    if word.is_empty() { count } else { count + word.len() as u32 }
 }
 
 fn short_a(a: u32) -> u32 { a + 1 }

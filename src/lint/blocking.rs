@@ -8,6 +8,8 @@ use super::paths::Uses;
 use super::project::{CrateFacts, FileFacts, FileOrigin, FnKey, enclosing_type};
 use super::types;
 
+mod tasks;
+
 const RULE: &str = "blocking-in-async";
 const PROBE_RULE: &str = "blocking-fs-probe";
 const TRANSITIVE_RULE: &str = "blocking-transitive";
@@ -43,6 +45,21 @@ const STDIN_READS: [&str; 6] = [
     "read",
     "lines",
 ];
+/// Calls whose closure argument runs on a thread made for blocking: the sanctioned place for it.
+const RUNS_ELSEWHERE: [&str; 5] = [
+    "spawn",
+    "spawn_blocking",
+    "block_in_place",
+    "block",
+    "unblock",
+];
+/// A name with one of these words says its value is a filesystem path.
+const PATH_WORDS: [&str; 3] = ["path", "dir", "file"];
+/// Constructors and methods whose result is a path.
+const PATH_BUILDERS: [&str; 3] = ["join", "as_path", "to_path_buf"];
+const PATH_CONSTRUCTORS: [&str; 3] = ["Path::new", "PathBuf::from", "PathBuf::new"];
+/// `Path` methods that `Metadata` and `FileType` share: on those they read memory.
+const META_READS: [&str; 3] = ["is_file", "is_dir", "is_symlink"];
 /// `Path`/`PathBuf` methods that stat or read the filesystem; tokio's versions are awaited.
 const FS_PROBES: [&str; 10] = [
     "exists",
@@ -126,6 +143,7 @@ pub fn check(
     file: &FileFacts<'_>,
     path: &str,
 ) {
+    tasks::check(cx, root, uses);
     let walk = Walk {
         uses,
         origin: &file.origin,
@@ -441,7 +459,7 @@ fn runs_elsewhere(node: &SyntaxNode) -> bool {
             path_expr.path()?.segment()?.name_ref()
         })
         .or_else(|| ast::MethodCallExpr::cast(call).and_then(|method| method.name_ref()));
-    name.is_some_and(|name| matches!(name.text(), "spawn" | "spawn_blocking"))
+    name.is_some_and(|name| RUNS_ELSEWHERE.contains(&name.text()))
 }
 
 /// Method findings point at the method name, so in a chain split over lines they land on the
@@ -458,7 +476,7 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
         {
             return Some((Finding::Site(RULE, full.join("::")), at));
         }
-        let keys = walk.origin.call_keys(&path, walk.uses, walk.anchor);
+        let keys = crate_call_keys(&path, walk);
         return Some((Finding::Call(keys, path.syntax().text().to_string()), at));
     }
     let call = ast::MethodCallExpr::cast(node.clone())?;
@@ -468,7 +486,11 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
     if method_blocks(&call, &name, walk) {
         return Some((Finding::Site(RULE, format!(".{name}()")), name_at));
     }
-    if FS_PROBES.contains(&name.as_str()) && !awaited(call.syntax()) && !receiver_awaited(&call) {
+    if FS_PROBES.contains(&name.as_str())
+        && !awaited(call.syntax())
+        && !receiver_awaited(&call)
+        && probes_filesystem(&call, &name)
+    {
         return Some((Finding::Site(PROBE_RULE, format!(".{name}()")), name_at));
     }
     let receiver = call.receiver()?;
@@ -492,6 +514,115 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
         Finding::Call(vec![FnKey::Assoc { ty, name }], shown),
         name_at,
     ))
+}
+
+/// Whether a probe method reads the filesystem: `metadata` also names gRPC and HTTP metadata, and
+/// `is_dir` on a `Metadata` or `FileType` value reads memory.
+/// The crate functions a call may mean; an associated function of a type the crate does not own
+/// (`reqwest::Client::new`) is not looked up by its type's bare name.
+fn crate_call_keys(path: &ast::Path, walk: &Walk<'_>) -> Vec<FnKey> {
+    let mut keys = walk.origin.call_keys(path, walk.uses, walk.anchor);
+    let foreign = walk
+        .facts
+        .is_some_and(|facts| facts.owns(path, walk.uses, walk.anchor) == Some(false));
+    if foreign {
+        keys.retain(|key| !matches!(key, FnKey::Assoc { .. }));
+    }
+    keys
+}
+
+fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
+    let Some(receiver) = call.receiver() else {
+        return true;
+    };
+    if name == "metadata" {
+        return is_path_like(&receiver, call.syntax());
+    }
+    if META_READS.contains(&name) {
+        return !single_name(&receiver).is_some_and(|binding| {
+            declared_type(&binding, call.syntax())
+                .is_some_and(|ty| ty.contains("Metadata") || ty.contains("FileType"))
+        });
+    }
+    true
+}
+
+fn single_name(expr: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    Some(path.path()?.as_single_name_ref()?.text().to_owned())
+}
+
+fn is_path_like(expr: &ast::Expr, at: &SyntaxNode) -> bool {
+    if let ast::Expr::ParenExpr(inner) = expr {
+        return inner.expr().is_some_and(|inner| is_path_like(&inner, at));
+    }
+    if let ast::Expr::RefExpr(inner) = expr {
+        return inner.expr().is_some_and(|inner| is_path_like(&inner, at));
+    }
+    if let ast::Expr::FieldExpr(field) = expr {
+        return field
+            .name_ref()
+            .is_some_and(|name| names_a_path(name.text()));
+    }
+    if let Some(name) = single_name(expr) {
+        return names_a_path(&name)
+            || declared_type(&name, at).is_some_and(|ty| ty.contains("Path"))
+            || flow::init_before(&name, at).is_some_and(|init| builds_a_path(&init));
+    }
+    builds_a_path(expr)
+}
+
+fn names_a_path(name: &str) -> bool {
+    name.to_lowercase()
+        .split('_')
+        .any(|word| PATH_WORDS.contains(&word))
+}
+
+fn builds_a_path(expr: &ast::Expr) -> bool {
+    if let ast::Expr::MethodCallExpr(call) = expr {
+        return call
+            .name_ref()
+            .is_some_and(|name| PATH_BUILDERS.iter().any(|known| name.text() == *known));
+    }
+    let ast::Expr::CallExpr(call) = expr else {
+        return false;
+    };
+    call.expr().is_some_and(|callee| {
+        let written = callee.syntax().text().to_string();
+        PATH_CONSTRUCTORS
+            .iter()
+            .any(|known| written.ends_with(known))
+    })
+}
+
+/// The written type of the nearest `let` or parameter that binds `name`.
+fn declared_type(name: &str, at: &SyntaxNode) -> Option<String> {
+    let at_start = at.text_range().start();
+    let named = |pat: Option<ast::Pat>| {
+        matches!(pat, Some(ast::Pat::IdentPat(ident))
+            if ident.name().is_some_and(|bound| bound.text() == name))
+    };
+    at.ancestors().find_map(|scope| {
+        if let Some(list) = ast::StmtList::cast(scope.clone()) {
+            let binding = list
+                .statements()
+                .filter_map(|stmt| match stmt {
+                    ast::Stmt::LetStmt(binding) => Some(binding),
+                    ast::Stmt::ExprStmt(_) | ast::Stmt::Item(_) => None,
+                })
+                .filter(|binding| binding.syntax().text_range().end() <= at_start)
+                .filter(|binding| named(binding.pat()))
+                .last()?;
+            return binding.ty().map(|ty| ty.syntax().text().to_string());
+        }
+        let param = ast::Fn::cast(scope)?
+            .param_list()?
+            .params()
+            .find(|param| named(param.pat()))?;
+        param.ty().map(|ty| ty.syntax().text().to_string())
+    })
 }
 
 fn method_blocks(call: &ast::MethodCallExpr, name: &str, walk: &Walk<'_>) -> bool {

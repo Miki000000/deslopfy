@@ -151,21 +151,21 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "blocking-in-async",
         Tier::Default,
-        "a blocking call inside async code; use the async equivalent or `spawn_blocking`",
+        "a blocking call inside async code; use the async equivalent or `spawn_blocking` (closures given to `spawn_blocking`, `block_in_place`, `block` and `unblock` are exempt)",
         "a blocking call stalls the executor thread and every task on it",
         "use the async equivalent or `spawn_blocking`",
     ),
     rule(
         "blocking-fs-probe",
         Tier::Default,
-        "a `Path` probe (`exists`, `is_dir`, ..) in async code; use an async fs call or `spawn_blocking`",
+        "a `Path` probe (`exists`, `is_dir`, `metadata` of a path, ..) in async code; use an async fs call or `spawn_blocking`",
         "a `Path` probe does a blocking syscall that stalls the executor",
         "use an async fs call or `spawn_blocking`",
     ),
     rule(
         "blocking-transitive",
         Tier::Default,
-        "async code calling a crate function that blocks further down; break the chain at its first link",
+        "async code calling a crate function (not a same-named foreign type's) that blocks further down; break the chain at its first link",
         "a blocking call buried in a helper stalls the executor just the same",
         "break the chain at its first link with an async call or `spawn_blocking`",
     ),
@@ -179,7 +179,7 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "flattened-error",
         Tier::Default,
-        "a `map_err` that turns the error into a string, losing its source; keep the error and add context",
+        "a `map_err` that turns the error into a string, losing its source (a closure that only logs it is fine); keep the error and add context",
         "turning the error into a string loses its source and type",
         "keep the error and add context",
     ),
@@ -356,7 +356,7 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "select-timer-reset",
         Tier::Default,
-        "a timer built inside a `select!` arm in a loop restarts every pass; create it before the loop",
+        "a timer built inside a `select!` arm in a loop restarts every pass, unless every other arm leaves the loop; create it before the loop",
         "the timer restarts on every pass, so it never fires while other arms are busy",
         "create it before the loop",
     ),
@@ -366,6 +366,20 @@ pub const RULES: [RuleInfo; 44] = [
         "a non-cancel-safe read or write in a `select!` arm in a loop loses data when another arm wins; use a task or a cancel-safe call",
         "when another arm wins, the read or write is cancelled halfway and data is lost",
         "use a task or a cancel-safe call",
+    ),
+    rule(
+        "http-no-timeout",
+        Tier::OptIn,
+        "an HTTP client built without a timeout (`reqwest::Client::new()`, `reqwest::get`, a builder chain with no `.timeout(..)`); set one",
+        "a server that stops answering hangs the request, and the task waiting on it, forever",
+        "build the client with `.timeout(..)`",
+    ),
+    rule(
+        "ignored-task-result",
+        Tier::OptIn,
+        "a spawned task whose result is dropped (`spawn(async { .. ? })` as a statement, `let _ = handle.await`); handle it",
+        "the task's error or panic is discarded, so a failure leaves no trace",
+        "await the handle and handle its result, or log inside the task",
     ),
     rule(
         "sql-format",

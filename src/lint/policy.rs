@@ -10,6 +10,10 @@ use super::paths::Uses;
 
 const FLATTENED: &str = "flattened-error";
 const OPAQUE: &str = "opaque-error-type";
+/// Macros that report a value and hand it on: a closure that only logs the error flattens nothing.
+const LOGGING: [&str; 9] = [
+    "error", "warn", "info", "debug", "trace", "eprintln", "eprint", "println", "print",
+];
 const FIX: &str = "a typed error or your crate's error-report type";
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
@@ -150,7 +154,14 @@ fn stringifies_param(closure: &ast::ClosureExpr) -> bool {
         .syntax()
         .descendants()
         .filter_map(ast::MacroCall::cast)
-        .any(|mac| formats_param(&mac, &name))
+        .any(|mac| !is_logging(&mac) && formats_param(&mac, &name))
+}
+
+fn is_logging(mac: &ast::MacroCall) -> bool {
+    mac.path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| LOGGING.iter().any(|known| name.text() == *known))
 }
 
 /// A format literal that names `name` inline, or a `{..}` literal with `name` as a bare argument.

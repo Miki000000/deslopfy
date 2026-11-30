@@ -80,7 +80,7 @@ async fn awaited_receivers_are_not_paths() {
     kind.is_dir();
     tokio::fs::metadata(p).await.map(|meta| meta.is_file());
     p.is_dir(); //~ blocking-fs-probe
-    let meta = p.metadata(); //~ blocking-fs-probe
+    let meta = path.metadata(); //~ blocking-fs-probe
 }
 
 fn only_probes() {

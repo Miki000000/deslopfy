@@ -479,5 +479,9 @@ fn underscored_item(cx: &mut Findings<'_>, item: &SyntaxNode, file: &FileFacts<'
             "`{name}` carries a `_` prefix only to silence the dead-code warning, so the item rots unseen; wire it up or delete it"
         )
     };
-    cx.at(item.text_range().start().into(), RULE, msg);
+    let at = item.children().find_map(ast::Name::cast).map_or_else(
+        || item.text_range().start(),
+        |ident| ident.syntax().text_range().start(),
+    );
+    cx.at(at.into(), RULE, msg);
 }

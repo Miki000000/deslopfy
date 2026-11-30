@@ -76,6 +76,10 @@ async fn spared() {
     let fut = rx.recv();
     fut.await;
     spawn_blocking(|| std::fs::read(p));
+    tokio::task::block_in_place(|| std::fs::read(p));
+    actix_web::web::block(move || std::fs::read(p)).await;
+    smol::unblock(|| std::fs::read(p)).await;
+    blocking::unblock(|| std::fs::read(p)).await;
     std::thread::Builder::new().spawn(move || std::fs::read(p));
     Command::new("x").spawn();
     tokio::time::sleep(d).await;
@@ -105,7 +109,26 @@ mod inner {
 
 async fn probes() {
     if p.is_dir() {} //~ blocking-fs-probe
-    p.metadata(); //~ blocking-fs-probe
+    path.metadata(); //~ blocking-fs-probe
+}
+
+async fn probes_of_values_that_are_not_paths(request: Request, meta: Metadata, kind: std::fs::FileType) {
+    request.metadata();
+    let headers = request.metadata();
+    meta.is_dir();
+    kind.is_file();
+    let info: Metadata = load();
+    info.is_symlink();
+}
+
+async fn metadata_of_paths(dir_entry: Entry, base: &Path, owned: PathBuf) {
+    dir_entry.metadata(); //~ blocking-fs-probe
+    base.metadata(); //~ blocking-fs-probe
+    owned.metadata(); //~ blocking-fs-probe
+    Path::new("x").metadata(); //~ blocking-fs-probe
+    let built = base.join("a");
+    built.metadata(); //~ blocking-fs-probe
+    self.config_file.metadata(); //~ blocking-fs-probe
 }
 
 async fn macros() {

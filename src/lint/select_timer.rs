@@ -139,8 +139,8 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&Crat
 }
 
 /// Offset in the expansion, rule and message for a call that starts over on every pass. A read
-/// or write is let through when every other arm leaves the loop, since the data lost to a
-/// cancellation then dies with the loop anyway.
+/// or write, and a timer, is let through when every other arm leaves the loop: nothing restarts
+/// it, and the data lost to a cancellation dies with the loop anyway.
 fn recreated(
     node: &SyntaxNode,
     uses: &Uses,
@@ -161,7 +161,11 @@ fn recreated(
                 .arg_list()
                 .and_then(|args| args.args().next())
                 .is_some_and(|deadline| deadline_moves(&deadline, &expansion.anchor, facts));
-        if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) && !fixed_deadline {
+        if TIMERS.contains(&name.as_str())
+            && (tokio_timer || full.len() == 1)
+            && !fixed_deadline
+            && !others_leave
+        {
             return Some((
                 callee.syntax().text_range().start().into(),
                 TIMER_RULE,

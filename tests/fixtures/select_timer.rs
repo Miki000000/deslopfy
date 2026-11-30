@@ -201,6 +201,25 @@ async fn shutdown_ends_the_loop(mut sock: Socket, mut shutdown: Receiver) {
     }
 }
 
+async fn timer_with_every_other_arm_leaving(mut sock: Socket, mut shutdown: Receiver) {
+    loop {
+        tokio::select! {
+            r = timeout(DELAY, sock.read(&mut buf)) => handle(r),
+            _ = shutdown.recv() => break,
+        }
+    }
+}
+
+async fn timer_with_one_other_arm_staying(mut rx: Receiver, mut shutdown: Receiver) {
+    loop {
+        tokio::select! {
+            r = timeout(DELAY, rx.recv()) => handle(r), //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+            _ = shutdown.recv() => break,
+        }
+    }
+}
+
 //@ file: src/clock.rs
 fn next_deadline() -> Instant {
     Instant::now() + DELAY

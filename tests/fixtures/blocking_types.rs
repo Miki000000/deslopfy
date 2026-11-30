@@ -151,6 +151,11 @@ pub struct Client;
 
 impl Client {
     pub fn get(&self) { std::fs::read(p); }
+    pub fn new() -> Self { std::fs::read(p); Self }
+}
+
+async fn own_constructor() {
+    Client::new(); //~ blocking-transitive
 }
 
 //@ file: src/http.rs
@@ -159,4 +164,9 @@ use reqwest::Client as Http;
 async fn external_type(client: &reqwest::Client, aliased: Http) {
     client.get();
     aliased.get();
+}
+
+async fn foreign_constructor() {
+    reqwest::Client::new();
+    Http::new();
 }

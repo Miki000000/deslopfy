@@ -48,6 +48,10 @@ fn stringifying() {
     x.map_err(|e| eyre!("failed: {other}"));
     x.map_err(|e| other.to_string());
     x.map_err(|e| e.to_string_lossy());
+    x.map_err(|e| { tracing::error!("failed: {e}"); e });
+    x.map_err(|e| { eprintln!("failed: {e}"); e });
+    x.map_err(|e| { warn!("failed: {}", e); e });
+    x.map_err(|e| { warn!("retrying"); format!("failed: {e}") }); //~ flattened-error
     x.map(|e| e.to_string());
 }
 

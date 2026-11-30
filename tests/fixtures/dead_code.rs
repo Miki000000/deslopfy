@@ -1,7 +1,8 @@
-//@ rules: silenced-dead-code
+//@ rules: silenced-dead-code, lint-allow
 //@ file: src/lib.rs
 pub mod api;
 mod internal;
+mod underscored;
 
 #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
 pub fn exported() {}
@@ -171,6 +172,15 @@ pub fn _public_underscore() {}
 //@ file: src/api.rs
 #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
 pub fn in_api() {}
+
+//@ file: src/underscored.rs
+/// Documented and silenced.
+#[inline]
+fn _documented() {} //~ silenced-dead-code: `_` prefix only to silence
+
+// lint-allow(silenced-dead-code): kept for a planned plugin hook
+/// Documented, with an allow above the doc.
+fn _allowed() {}
 
 //@ file: src/internal.rs
 #[allow(dead_code)] //~ silenced-dead-code: dead item
