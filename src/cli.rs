@@ -151,7 +151,7 @@ fn lint_args(flags: &[&str]) -> Result<LintArgs, Error> {
     Ok(parsed)
 }
 
-/// Terminal output, not source: a Rust file never holds one.
+/// Terminal output holds these; in a file that also fails to parse they say it is not source.
 const ESCAPE: char = '\u{1b}';
 
 fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
@@ -268,8 +268,10 @@ type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>, Vec<String>);
 /// Path, line and message of the first syntax error of a file.
 type SyntaxError = (String, usize, String);
 
+/// Not Rust when it fails to parse from its first line, or fails anywhere and holds an escape
+/// code; a file that parses whole is Rust even with an escape code in a literal.
 fn not_rust(text: &str, first_error: Option<&(usize, String)>) -> bool {
-    text.contains(ESCAPE) || first_error.is_some_and(|(line, _)| *line == 1)
+    first_error.is_some_and(|(line, _)| *line == 1 || text.contains(ESCAPE))
 }
 
 fn diagnostics(

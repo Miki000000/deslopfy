@@ -53,7 +53,7 @@
 - `--version` / `-V`; `--format github` (`::error file=,line=,col=,title=::msg` annotations); JSON findings carry `why` and `fix`; a CI workflow.
 
 ### Fixed
-- A `.rs` file that is not Rust source (it holds an ESC character, or its first syntax error is on line 1) is skipped with one warning and yields no findings; a syntax error on a later line keeps the old warning and the findings.
+- A `.rs` file that is not Rust source (its first syntax error is on line 1, or it has a syntax error and holds an ESC character) is skipped with one warning and yields no findings; a syntax error on a later line keeps the old warning and the findings, and a file that parses is linted even with an ESC in a literal.
 - `drop-call-result` and the other `Result` rules: an awaited `recv()` (the async channel one returns an `Option`) counts only on a receiver known to be a type of the crate whose `recv` returns a `Result`; a blocking `recv()` is unchanged. With `channel-sends` off, a crate `send` that returns a `Result` makes a dropped send reportable only on `self` or a known crate receiver, in both forms (`let _ = tx.send(..)` and `tx.send(..).ok();`).
 - `log-without-cause`: `Err(_req)` (an underscore name other than `_`, `_e`, `_err`, `_error`) is not reported, the payload is not an error.
 - `deferral-phrase`: the phrases that elide code on purpose (`for demonstration purposes`, `in a real application`, `omitted for brevity`, `in production you would`, `rest of the code`, `your code here`, `implementation goes here`) are not reported under an `examples/` directory.

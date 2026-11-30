@@ -784,7 +784,10 @@ mod tests {
 
     #[test]
     fn a_file_of_escape_codes_is_skipped_with_a_warning() {
-        let project = Project::new("not_rust", &[("src/lib.rs", "\u{1b}[0m// TODO: shown\n")]);
+        let project = Project::new(
+            "not_rust",
+            &[("src/lib.rs", "// TODO: shown\n\u{1b}[0mfn first() {}\n")],
+        );
         let output = project.run(&[]);
         assert!(output.status.success(), "no finding, so success");
         assert!(
@@ -797,6 +800,24 @@ mod tests {
             "{}",
             stderr(&output)
         );
+    }
+
+    #[test]
+    fn an_escape_code_in_a_literal_of_a_file_that_parses_is_still_linted() {
+        let project = Project::new(
+            "escape_literal",
+            &[(
+                "src/lib.rs",
+                "// TODO: shown\npub const RESET: &str = \"\u{1b}[0m\";\n",
+            )],
+        );
+        let output = project.run(&[]);
+        assert!(
+            stdout(&output).contains("src/lib.rs:1:"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(!stderr(&output).contains("not Rust source"));
     }
 
     #[test]
