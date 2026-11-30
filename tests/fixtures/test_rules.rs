@@ -18,6 +18,53 @@ fn early_return_in_if() {
 }
 
 #[test]
+fn return_in_nested_trait_impl() {
+    struct Chunks { at: usize }
+    impl std::io::Read for Chunks {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at > 3 {
+                return Ok(0);
+            }
+            self.at += 1;
+            Ok(1)
+        }
+    }
+    assert_eq!(read_all(Chunks { at: 0 }), 4, "chunks");
+}
+
+#[test]
+fn return_after_nested_impl_is_still_reported() {
+    struct Chunks;
+    impl Chunks {
+        fn size(&self) -> usize { 1 }
+    }
+    if skip() {
+        return; //~ test-cannot-fail
+    }
+    assert_eq!(Chunks.size(), 1, "size");
+}
+
+#[test]
+fn return_after_waiting_helper() {
+    let Some(into) = pick() else {
+        session.send_enter();
+        session.wait_for(&ran(into));
+        return;
+    };
+    assert!(into.ready(), "ready");
+}
+
+#[test]
+fn return_after_plain_calls() {
+    let Some(into) = pick() else {
+        session.send_enter();
+        session.flush(&ran(into));
+        return; //~ test-cannot-fail
+    };
+    assert!(into.ready(), "ready");
+}
+
+#[test]
 fn early_ok_return() -> Result<(), Failure> {
     if skip() {
         return Ok(()); //~ test-cannot-fail

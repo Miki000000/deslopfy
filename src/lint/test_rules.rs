@@ -34,7 +34,7 @@ const TMP_MSG: &str = "a fixed path under the temp dir is shared by every test a
 const NOTHING_TO_FAIL_MSG: &str = "nothing in this test can fail, so it passes whatever the code does; assert on a result (`assert_eq!`), or delete the test";
 const SMOKE_MSG: &str = "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`";
 const SLEEP_MSG: &str = "a fixed sleep is a guess at how long the code needs (slow when long, flaky when short); wait for the event itself (a channel, a join handle, `tokio::time::pause`)";
-const WIDE_PREFIXES: [&str; 4] = ["assert", "check", "verify", "expect_"];
+const WIDE_PREFIXES: [&str; 5] = ["assert", "check", "verify", "expect_", "wait_for"];
 const RESULT_EXITS: [&str; 2] = ["ensure", "bail"];
 const SLEEPS: [[&str; 3]; 2] = [["std", "thread", "sleep"], ["tokio", "time", "sleep"]];
 const PAUSE: [&str; 3] = ["tokio", "time", "pause"];
@@ -525,7 +525,38 @@ fn straight(node: &SyntaxNode, root: &SyntaxNode) -> bool {
     !node
         .ancestors()
         .take_while(|ancestor| ancestor != root)
-        .any(|ancestor| is_deferred(&ancestor) || is_loop(&ancestor))
+        .any(|ancestor| is_deferred(&ancestor) || is_loop(&ancestor) || is_nested_item(&ancestor))
+}
+
+/// A `fn`, `impl`, `trait` or `mod` inside the test: its `return`s and asserts are its own.
+fn is_nested_item(node: &SyntaxNode) -> bool {
+    matches!(
+        node.kind(),
+        SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TRAIT | SyntaxKind::MODULE
+    )
+}
+
+/// An earlier statement of the block holding `exit` calls something named like an assertion
+/// (`wait_for(..)`): the code before the `return` can already have failed the test.
+fn follows_failing_call(exit: &ast::ReturnExpr) -> bool {
+    let Some(list) = exit.syntax().ancestors().find_map(ast::StmtList::cast) else {
+        return false;
+    };
+    let at = start(exit.syntax());
+    list.syntax()
+        .descendants()
+        .take_while(|node| start(node) < at)
+        .any(|node| {
+            let name = match (
+                ast::CallExpr::cast(node.clone()),
+                ast::MethodCallExpr::cast(node),
+            ) {
+                (Some(call), _) => callee_name(&call),
+                (_, Some(call)) => method_name(&call),
+                _ => None,
+            };
+            name.is_some_and(|name| assertion_named(&name, None))
+        })
 }
 
 fn asserts_directly(branch: &SyntaxNode) -> bool {
@@ -679,7 +710,7 @@ fn early_return(node: &SyntaxNode, asserts: &[usize], facts: Option<&CrateFacts>
     };
     let quiet = exit.expr().is_none_or(|value| is_ok_literal(&value));
     let before_assert = asserts.iter().any(|at| *at > start(node));
-    if quiet && before_assert && !is_skip(&exit, facts) {
+    if quiet && before_assert && !is_skip(&exit, facts) && !follows_failing_call(&exit) {
         vec![start(node)]
     } else {
         Vec::new()
