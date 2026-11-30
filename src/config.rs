@@ -29,10 +29,10 @@ pub struct Options {
     /// project-specific names such as a vendor's cookie.
     pub extra_field_words: Vec<String>,
     /// `comment-without-why`: words that state a reason in the project's language, added to the
-    /// built-in English ones (`because`, `since`, ..).
+    /// built-in English and Portuguese ones (`because`, `since`, `porque`, ..).
     pub extra_why_words: Vec<String>,
     /// `generic-error-message`: words of the project's language that never say what failed,
-    /// added to the built-in English ones.
+    /// added to the built-in English and Portuguese ones.
     pub extra_generic_words: Vec<String>,
     /// `bool-literal-arg`: whether calls in test code are left alone.
     pub bool_literal_skip_tests: bool,

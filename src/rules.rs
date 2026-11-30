@@ -160,7 +160,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and is on unless a project turns it off with `{ off = "<reason>" }`, which every run
 /// reports; default is on but opinionated or costly to adopt, so a project may turn it off;
-/// opt-in is noisy, English-only or a house style, so it starts off.
+/// opt-in is noisy, tied to a language or a house style, so it starts off.
 pub const RULES: [RuleInfo; 50] = [
     rule(
         "comment-without-why",
