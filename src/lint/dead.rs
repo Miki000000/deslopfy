@@ -258,13 +258,27 @@ fn members_unproven(target: &SyntaxNode, facts: Option<&CrateFacts>) -> bool {
         .any(|member| member_unproven(&member, facts))
 }
 
+/// Whether `variant` is built as `Enum::Variant` or, after a `use`, as the bare name.
+fn variant_built(variant: &SyntaxNode, name: &str, facts: &CrateFacts) -> bool {
+    let owner = variant
+        .ancestors()
+        .find_map(ast::Enum::cast)
+        .and_then(|item| item.name());
+    facts.constructed.contains(name)
+        || owner.is_some_and(|owner| {
+            facts
+                .constructed
+                .contains(&format!("{}::{name}", owner.text()))
+        })
+}
+
 /// A variant never built, or a field never read.
 fn member_unproven(member: &SyntaxNode, facts: &CrateFacts) -> bool {
     let kind = member.kind();
     if kind == SyntaxKind::VARIANT {
         ast::Variant::cast(member.clone())
             .and_then(|variant| variant.name())
-            .is_none_or(|name| !facts.constructed.contains(name.text()))
+            .is_none_or(|name| !variant_built(member, name.text(), facts))
     } else if kind == SyntaxKind::RECORD_FIELD {
         ast::RecordField::cast(member.clone())
             .and_then(|field| field.name())
@@ -321,7 +335,7 @@ fn member_message(
     facts: Option<&CrateFacts>,
 ) -> Option<String> {
     if target.kind() == SyntaxKind::VARIANT
-        && !facts.is_some_and(|known_facts| known_facts.constructed.contains(known))
+        && !facts.is_some_and(|known_facts| variant_built(target, known, known_facts))
     {
         return Some(format!(
             "variant `{known}` is never constructed and the allow hides that; construct it or delete it"

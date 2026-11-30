@@ -193,7 +193,8 @@ pub struct CrateFacts {
     pub(crate) field_reads: BTreeSet<String>,
     /// Names written as a value or call or in a struct-literal path (`Msg::Quit`,
     /// `Msg::Move(..)`, `Msg::Resize { .. }`), as opposed to in a pattern: what builds an enum
-    /// variant, so a variant only matched on is never constructed.
+    /// variant, so a variant only matched on is never constructed. A qualified path is kept as
+    /// `Enum::Variant` (`Self` resolved to the `impl` type), a bare one as `Variant`.
     pub(crate) constructed: BTreeSet<String>,
     /// Modules declared `pub mod name`, and whether the crate has a `src/lib.rs`, to tell an item
     /// reachable from outside from one only the crate itself can see.
@@ -744,10 +745,33 @@ fn record_constructions(facts: &mut CrateFacts, root: &SyntaxNode) {
         .filter_map(ast::RecordExpr::cast)
         .filter_map(|expr| expr.path());
     for path in expression_paths.chain(literal_paths) {
-        if let Some(name) = path.segment().and_then(|segment| segment.name_ref()) {
-            facts.constructed.extend([name.text().to_owned()]);
-        }
+        let Some(name) = path.segment().and_then(|segment| segment.name_ref()) else {
+            continue;
+        };
+        let key = match path.qualifier().and_then(|qualifier| qualifier.segment()) {
+            None => name.text().to_owned(),
+            Some(owner) => match owner.name_ref() {
+                Some(owner) if owner.text() == "Self" => {
+                    let Some(enum_name) = enclosing_impl_type(path.syntax()) else {
+                        continue;
+                    };
+                    format!("{enum_name}::{}", name.text())
+                }
+                Some(owner) => format!("{}::{}", owner.text(), name.text()),
+                None => continue,
+            },
+        };
+        facts.constructed.extend([key]);
     }
+}
+
+/// The last path segment of the type of the `impl` around `node`.
+fn enclosing_impl_type(node: &SyntaxNode) -> Option<String> {
+    let item = node.ancestors().find_map(ast::Impl::cast)?;
+    let ast::Type::PathType(ty) = item.self_ty()? else {
+        return None;
+    };
+    Some(ty.path()?.segment()?.name_ref()?.text().to_owned())
 }
 
 /// The fields that are read somewhere, as `x.name` or in a pattern.

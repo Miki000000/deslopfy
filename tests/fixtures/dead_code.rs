@@ -78,6 +78,43 @@ fn make() -> Msg {
     Msg::Built(1)
 }
 
+#[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+enum Shape {
+    Round,
+    Flat,
+}
+
+impl Shape {
+    fn pick() -> Self {
+        Self::Round
+    }
+}
+
+fn flat() -> Shape {
+    Shape::Flat
+}
+
+#[allow(dead_code)]
+enum Close {
+    Statement(u8),
+    Portal(u8),
+}
+
+fn close_name(close: &Close) -> u8 {
+    match close {
+        Close::Statement(id) => *id,
+        Close::Portal(id) => *id,
+    }
+}
+
+enum Other {
+    Portal(u8),
+}
+
+fn open() -> Other {
+    Other::Portal(1)
+}
+
 struct Runner;
 
 impl Runner {
