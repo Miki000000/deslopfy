@@ -7,7 +7,7 @@ use std::path::Path;
 use ra_ap_syntax::ast::{self, AstNode as _};
 use ra_ap_syntax::{Edition, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
-use crate::check::{Check, SourceFile};
+use crate::check::{Check, MacroArms, SourceFile};
 use crate::config::Config;
 use crate::error::Error;
 use crate::rules::{RULES, RuleInfo, is_builtin};
@@ -56,6 +56,12 @@ impl<'c> Rules<'c> {
     pub fn collect(checks: &[Box<dyn Check>]) -> Result<Vec<RuleInfo>, Error> {
         let mut infos: Vec<RuleInfo> = Vec::new();
         for spec in checks.iter().flat_map(|check| check.rules()) {
+            if let Some(problem) = bad_rule_name(spec.name) {
+                return Err(Error::Setup(format!(
+                    "rule name `{}` {problem}; a rule is named in `lint-allow(..)` and `deslopfy.toml`, so use lowercase words joined by `-` (`unwrap-in-system`)",
+                    spec.name
+                )));
+            }
             if infos.iter().any(|known| known.name == spec.name) {
                 return Err(Error::Setup(format!(
                     "rule `{}` is defined by two checks; rename the custom rule",
@@ -187,14 +193,109 @@ fn is_test_path(path: &str) -> bool {
 }
 
 /// Runs every check on one file and returns the findings that survive `lint-allow` and the config.
-pub fn lint_file(file: &SourceFile<'_>, checks: &[Box<dyn Check>], rules: &Rules<'_>) -> Vec<Diag> {
+pub fn lint_file(
+    file: &SourceFile<'_>,
+    checks: &[Box<dyn Check>],
+    rules: &Rules<'_>,
+) -> Result<Vec<Diag>, Error> {
     let mut findings = Findings::new(file.text(), rules);
     findings.test_file = is_test_path(file.path());
     findings.collect_allows(file.tree());
     for check in checks {
-        check.check(file, &mut findings);
+        run_check(check.as_ref(), file, &mut findings)?;
     }
-    findings.finish()
+    let arm_readers: Vec<&dyn Check> = checks
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|check| check.macro_arms() == MacroArms::Read)
+        .collect();
+    if !arm_readers.is_empty() {
+        for definition in file.tree().descendants().filter_map(ast::MacroRules::cast) {
+            // skipped because macros of test code are test code, which these rules leave alone
+            if findings.in_test(definition.syntax()) {
+                continue;
+            }
+            for arm in macros::macro_arms(&definition) {
+                let text = arm.root.to_string();
+                let view = file.macro_arm(&text, arm.root.clone());
+                findings.remap = Some(arm.offsets());
+                for check in &arm_readers {
+                    run_check(*check, &view, &mut findings)?;
+                }
+                findings.remap = None;
+            }
+        }
+    }
+    if let Some(rule) = findings.undeclared.first() {
+        return Err(Error::Setup(format!(
+            "a check reported rule `{rule}` on {}, but no check declares it in `rules()`; declare it there so it can be switched off and allowed",
+            file.path()
+        )));
+    }
+    Ok(findings.finish())
+}
+
+/// One check on one file; a panic becomes an error naming the check's rules and the file
+/// instead of ending the run with an unexplained exit code.
+fn run_check(
+    check: &dyn Check,
+    file: &SourceFile<'_>,
+    findings: &mut Findings<'_>,
+) -> Result<(), Error> {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        check.check(file, findings);
+    }));
+    ran.map_err(|panicked| {
+        let names: Vec<&str> = check.rules().iter().map(|spec| spec.name).collect();
+        Error::Setup(format!(
+            "the check of rule(s) {} panicked on {}: {}; this is a bug in that check, not in the linted code",
+            names.join(", "),
+            file.path(),
+            panic_message(panicked.as_ref())
+        ))
+    })
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message")
+}
+
+impl Builtin {
+    /// The rules on errors, results, SQL, secrets, `select!` and tests. Rules on comments, names
+    /// and whole items already see the macro's tokens or would read metavariables as names.
+    fn check_macro_arm(file: &SourceFile<'_>, out: &mut Findings<'_>) {
+        let (root, uses, options) = (file.tree(), file.uses(), file.options());
+        results::check(out, root, uses, file.file_facts(), file.path());
+        results::generic_error_messages(out, root, &options.extra_generic_words);
+        security::check(out, root, &options.extra_field_words);
+        select_timer::check(out, root, uses, file.file_facts().facts);
+        test_rules::check(out, root, uses, file.file_facts());
+    }
+}
+
+/// Why `name` cannot name a rule, if it cannot: it must survive `lint-allow(name): ..` and a
+/// TOML key, and `lint-allow` is the engine's own.
+fn bad_rule_name(name: &str) -> Option<&'static str> {
+    let kebab = !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--");
+    if name == LINT_ALLOW {
+        Some("is reserved for the engine's own findings")
+    } else if kebab {
+        None
+    } else if name.is_empty() {
+        Some("is empty")
+    } else {
+        Some("is not kebab-case")
+    }
 }
 
 /// The rules shipped with deslopfy, as a [`Check`] so they use the same interface as custom ones.
@@ -212,7 +313,17 @@ impl Check for Builtin {
         &RULES
     }
 
+    /// The code a `macro_rules!` writes is invisible to the parser, so the rules that judge
+    /// expressions also read each arm; see [`Builtin::check_macro_arm`] for which.
+    fn macro_arms(&self) -> MacroArms {
+        MacroArms::Read
+    }
+
     fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+        if file.is_macro_arm() {
+            Self::check_macro_arm(file, out);
+            return;
+        }
         let (root, uses, options) = (file.tree(), file.uses(), file.options());
         let stem = Path::new(file.path())
             .file_stem()
@@ -232,30 +343,6 @@ impl Check for Builtin {
         dupes::check(out, root, file.path(), file.file_facts());
         test_rules::check(out, root, uses, file.file_facts());
         collections::check(out, root);
-        macro_bodies(out, file);
-    }
-}
-
-/// The code a `macro_rules!` writes is invisible to the parser, so the rules that judge
-/// expressions run again on each arm rebuilt as a function body. Rules on comments, names and
-/// whole items already see the macro's tokens or would read metavariables as names, so they
-/// are left out; macros of test code are skipped like the test code itself.
-fn macro_bodies(out: &mut Findings<'_>, file: &SourceFile<'_>) {
-    let (root, options) = (file.tree(), file.options());
-    for rules in root.descendants().filter_map(ast::MacroRules::cast) {
-        if out.in_test(rules.syntax()) {
-            continue;
-        }
-        for arm in macros::macro_arms(&rules) {
-            out.remap = Some(arm.offsets());
-            let uses = &Uses::new(&arm.root);
-            results::check(out, &arm.root, uses, file.file_facts(), file.path());
-            results::generic_error_messages(out, &arm.root, &options.extra_generic_words);
-            security::check(out, &arm.root, &options.extra_field_words);
-            select_timer::check(out, &arm.root, uses, file.file_facts().facts);
-            test_rules::check(out, &arm.root, uses, file.file_facts());
-            out.remap = None;
-        }
     }
 }
 
@@ -299,6 +386,8 @@ pub struct Findings<'a> {
     rules: &'a Rules<'a>,
     /// Set while rules read a rebuilt macro body, whose offsets are not the file's.
     remap: Option<macros::OffsetMap>,
+    /// Rules reported that no check declares, so nothing could switch them off or allow them.
+    undeclared: Vec<&'static str>,
 }
 
 impl<'a> Findings<'a> {
@@ -314,6 +403,7 @@ impl<'a> Findings<'a> {
             test_file: false,
             rules,
             remap: None,
+            undeclared: Vec::new(),
         }
     }
 
@@ -379,10 +469,16 @@ impl<'a> Findings<'a> {
     }
 
     pub(crate) fn at(&mut self, offset: usize, rule: &'static str, msg: String) {
+        if rule != LINT_ALLOW && self.rules.find(rule).is_none() {
+            self.undeclared.push(rule);
+            return;
+        }
+        // clamped, since an offset past the end would name a line the file does not have
         let offset = self
             .remap
             .as_ref()
-            .map_or(offset, |offsets| offsets.map(offset));
+            .map_or(offset, |offsets| offsets.map(offset))
+            .min(self.text.len().saturating_sub(1));
         let line = self.line_of(offset);
         let start = self.line_starts.get(line - 1).copied().unwrap_or_default();
         let column = self

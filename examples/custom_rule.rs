@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 
 use deslopfy::syntax::ast::{self, AstNode as _};
-use deslopfy::{Check, Findings, RuleInfo, SourceFile, Tier};
+use deslopfy::{Check, Findings, MacroArms, RuleInfo, SourceFile, Tier};
 
 const RULE: &str = "println-in-lib";
 
@@ -24,6 +24,11 @@ struct NoPrintlnInLib;
 impl Check for NoPrintlnInLib {
     fn rules(&self) -> &'static [RuleInfo] {
         &RULES
+    }
+
+    /// A `println!` written by a `macro_rules!` of the library prints just the same.
+    fn macro_arms(&self) -> MacroArms {
+        MacroArms::Read
     }
 
     fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {

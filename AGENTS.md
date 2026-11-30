@@ -29,7 +29,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
 | `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
 | `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, `why`, `fix`, comment flag; `Tier`, `RuleInfo` |
-| `src/check.rs` | public extension point: `Check` trait, `SourceFile` |
+| `src/check.rs` | public extension point: `Check` trait, `MacroArms`, `SourceFile` |
 | `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
 | `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
 | `src/lint/{paths,macros,attrs,flow,types}.rs` | name resolution, macro-body reparse, attributes and test detection, intra-function dataflow, receiver types |

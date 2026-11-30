@@ -246,6 +246,37 @@ impl CrateFacts {
         }
     }
 
+    /// Whether a free or associated function of the crate named `name` with `arity` parameters
+    /// returns a `Result`: `Some(true)` when some definition of that name and arity declares
+    /// one, `Some(false)` when none does, `None` when the crate has no such function. A name is
+    /// all there is without types, so a same-named function of another crate can still differ.
+    #[must_use]
+    pub fn function_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.function_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
+    }
+
+    /// [`CrateFacts::function_returns_result`] for methods (`self` not counted in `arity`).
+    #[must_use]
+    pub fn method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.method_returns.get(&(name.to_owned(), arity)).copied()
+    }
+
+    /// How many functions and methods of the crate are called `name`: a call by a name that
+    /// several share cannot be trusted to mean one of them.
+    #[must_use]
+    pub fn functions_named(&self, name: &str) -> usize {
+        self.fn_names.get(name).copied().unwrap_or_default()
+    }
+
+    /// Whether a function of the crate called `name` is declared `-> !`, so a call to it ends
+    /// the program or the thread.
+    #[must_use]
+    pub fn diverges(&self, name: &str) -> bool {
+        self.diverging_fns.contains(name)
+    }
+
     /// Whether every crate function called `name` reads the clock, so a value it returns is
     /// new on each call; one that does not may hand back a stored deadline.
     #[must_use]

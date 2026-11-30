@@ -3,12 +3,16 @@
 ## Unreleased
 
 ### Changed (breaking)
+- Custom checks are held to their contract: reporting a rule that no check declares in `rules()`, a check that panics (now exit 2 naming its rules and the file, not exit 101), and a rule name that is empty, not kebab-case or `lint-allow` are errors.
+- `Options` is no longer `Eq` (it holds the TOML tables of custom rules).
 - `Check` requires `Sync`: files are linted on all cores, which roughly halves the run on a large crate. A rule without interior mutability needs no change.
 - `drop-call-result` reports `let _ = ..` and `let _x = ..` on `std::fs`/`std::io`/`tokio::fs` calls, `File::open` and the parsing calls of `result-to-default` (`let _ = fs::remove_file(..)`, until now only `fs::remove_file(..).ok();` was reported). Best-effort cleanup that may fail needs a `lint-allow` saying so, or a match on `NotFound`.
 - One table of fallible library calls (`std_failure`) is read by `drop-call-result`, `swallowed-error` and `result-to-default`, so the three agree on which calls return a `Result`; `swallowed-error` still accepts `.parse().ok()`/`env::var(..).ok()` keeping the `Option`.
 - A `lint-allow` reason needs two distinct words that are not the rule's name (`drop-call-result drop-call-result drop-call-result` is rejected).
 
 ### Added
+- Custom rules: `Check::macro_arms` returning `MacroArms::Read` runs the check on each `macro_rules!` arm too (`SourceFile::is_macro_arm`); `CrateFacts::function_returns_result`, `method_returns_result`, `functions_named` and `diverges` are public; `[options.<custom-rule>]` tables reach the check through `Options::custom`, and `deslopfy::toml` is re-exported.
+- A custom binary named `cargo-<name>` runs as `cargo <name>`: the subcommand argument cargo passes is dropped, and usage and error messages name `cargo <name>` instead of `cargo deslopfy`.
 - The arms of a `macro_rules!` are linted: each is rebuilt as a function body (`$name` as `name`, `$crate` as `crate`, a repetition written once, the `use` items around the macro in scope) and read by the rules on errors and results, `sql-format`, `secret-in-debug`, the `select!` rules and the test rules; findings point into the macro. Arms that build a pattern or a type, and macros of test code, are skipped; naming, comment and dead-code rules do not run on them.
 - `--format json` prints one JSON document: `findings` (`path`, `line`, `column`, `rule`, `message`), `stale_baseline` and `files`.
 - `--changed-since <rev>` reports only findings on lines added or changed since a git revision (working tree included; untracked files count as new), so a pull request is held to the rules on its own lines.
@@ -23,6 +27,8 @@
 - `result-to-default` reports `match call { Ok(v) => v, Err(_) => 0 }` (also through a `let` bound to the call) when the `Err` arm is a literal, a constant or binding, an empty constructor (`new`, `default`, `empty`) or `vec![]`; `Err(_) => Default::default()` stays with `swallowed-error`, and an arm that binds the error, returns, panics or calls `unreachable_unchecked()` is not reported.
 
 ### Fixed
+- The fixture harness dropped every line before the first `//@ file:`, so a fixture without that line tested nothing and passed; that code is now `src/lib.rs`.
+- An offset past the end of the file is reported on its last line instead of a line the file does not have.
 - `--changed-since` saw no change in a file whose path git quotes (`src/ação/mod.rs`, printed as `"src/a\303\247..."`), nor in any tracked file when `diff.noprefix` or `diff.mnemonicPrefix` is set: deslopfy now passes `core.quotePath=false` and its own `a/`/`b/` prefixes, decodes quoted paths, drops the TAB git puts after a path with a space (`src/sp ace.rs`), and reads untracked files NUL-separated.
 - The table of fallible library calls counts only free functions of `std::io`, `std::fs`, `tokio::fs` and `dunce`, without the handles (`stdin`, `stdout`, `stderr`, `sink`, `empty`, `repeat`, `dunce::simplified`): `let _ = io::stdin()`, `io::BufReader::new(f)`, `io::Error::other(..)`, `fs::OpenOptions::new()` and `fs::Permissions::from(..)` are not `Result`s.
 - `result-to-default` counts a negative literal (`Err(_) => -1`) as a made-up default.

@@ -17,8 +17,27 @@ pub trait Check: Sync {
     /// anything: `rules`, config validation and `lint-allow` all need it first.
     fn rules(&self) -> &'static [RuleInfo];
 
-    /// Reports through `out` only rules named in [`Check::rules`].
+    /// Reports through `out` only rules named in [`Check::rules`]; reporting another name is an
+    /// error, since nothing could switch that finding off or allow it.
     fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>);
+
+    /// Whether [`Check::check`] also runs on each arm of the file's `macro_rules!`, rebuilt as a
+    /// function body (see [`SourceFile::is_macro_arm`]); findings there point into the macro.
+    /// Off by default because a rule about whole files or names would misread an arm, whose
+    /// metavariables (`$x`) become plain names.
+    fn macro_arms(&self) -> MacroArms {
+        MacroArms::Skip
+    }
+}
+
+/// Whether a [`Check`] reads the code `macro_rules!` arms write, which the parser sees only as
+/// tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacroArms {
+    /// Only the file itself.
+    Skip,
+    /// The file, then each arm on its own.
+    Read,
 }
 
 /// Read-only view of one file and what the linter knows around it.
@@ -30,6 +49,7 @@ pub struct SourceFile<'a> {
     uses: Uses,
     facts: FileFacts<'a>,
     options: &'a Options,
+    macro_arm: bool,
 }
 
 impl<'a> SourceFile<'a> {
@@ -43,7 +63,33 @@ impl<'a> SourceFile<'a> {
             uses,
             facts: project.file(source.location),
             options,
+            macro_arm: false,
         }
+    }
+
+    /// The same file seen through one rebuilt `macro_rules!` arm: `text` and `tree` are the
+    /// arm's, names resolve through the `use` items copied into it.
+    pub(crate) fn macro_arm(&self, text: &'a str, tree: SyntaxNode) -> Self {
+        Self {
+            path: self.path,
+            text,
+            uses: Uses::new(&tree),
+            tree,
+            facts: FileFacts {
+                facts: self.facts.facts,
+                origin: self.facts.origin.clone(),
+            },
+            options: self.options,
+            macro_arm: true,
+        }
+    }
+
+    /// Whether this is a `macro_rules!` arm rather than the file: [`SourceFile::text`] and
+    /// [`SourceFile::tree`] are then the arm rebuilt as `fn _macro_arm() { .. }`, and offsets
+    /// reported against them are mapped back into the macro.
+    #[must_use]
+    pub const fn is_macro_arm(&self) -> bool {
+        self.macro_arm
     }
 
     /// Path relative to the workspace root, with `/` separators, as findings print it.
@@ -52,7 +98,8 @@ impl<'a> SourceFile<'a> {
         self.path
     }
 
-    /// The file's contents, which byte offsets in `tree` index into.
+    /// The file's contents, which byte offsets in `tree` index into (the rebuilt arm's text in a
+    /// [`SourceFile::is_macro_arm`] view).
     #[must_use]
     pub const fn text(&self) -> &'a str {
         self.text

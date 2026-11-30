@@ -694,6 +694,42 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_binary_runs_as_its_own_cargo_subcommand() {
+        let project = Project::new("gamelint", &[("src/lib.rs", "")]);
+        let built = project.run_example("custom_rule", &["rules"]);
+        assert_eq!(built.status.code(), Some(0), "the example builds and runs");
+        let example = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
+            .parent()
+            .expect("the binary is in a directory")
+            .join("examples/custom_rule");
+        let renamed = project.dir.join("cargo-gamelint");
+        let copied = std::fs::copy(&example, &renamed).expect("the example binary is copied");
+        assert!(copied > 0, "the copy is not empty");
+        let as_cargo = |args: &[&str]| {
+            Command::new(&renamed)
+                .args(args)
+                .current_dir(&project.dir)
+                .output()
+                .expect("the renamed binary runs")
+        };
+        let listing = as_cargo(&["gamelint", "rules"]);
+        assert_eq!(listing.status.code(), Some(0), "{}", stderr(&listing));
+        assert!(
+            stdout(&listing).contains("println-in-lib"),
+            "cargo passes the subcommand name first: {}",
+            stdout(&listing)
+        );
+        let typo = as_cargo(&["gamelint", "lnt"]);
+        assert_eq!(typo.status.code(), Some(2), "a usage error");
+        assert!(
+            stderr(&typo).contains("cargo gamelint measure")
+                && !stderr(&typo).contains("cargo deslopfy"),
+            "the usage names the custom command: {}",
+            stderr(&typo)
+        );
+    }
+
+    #[test]
     fn rules_lists_why_and_fix_under_each_rule() {
         let project = Project::new("rules_why_fix", &[("src/lib.rs", "")]);
         let listing = stdout(&project.run_example("custom_rule", &["rules"]));

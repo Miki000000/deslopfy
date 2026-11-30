@@ -16,7 +16,7 @@ pub const FILE_NAME: &str = "deslopfy.toml";
 
 /// The only per-rule knobs. Lists of what a rule treats as fallible or as deferral language are
 /// deliberately not here: a list a project can edit is a list a project can empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Options {
     /// `magic-number`: callee names (a function, method or path segment such as `Constraint`)
     /// whose literal arguments read as a table where they are written and need no name.
@@ -30,6 +30,18 @@ pub struct Options {
     /// `generic-error-message`: words of the project's language that never say what failed,
     /// added to the built-in English ones.
     pub extra_generic_words: Vec<String>,
+    /// `[options.<rule>]` tables of the project's own rules, as written; the rule's check reads
+    /// its table through [`Options::custom`] and decides what its keys mean.
+    custom: BTreeMap<String, toml::Table>,
+}
+
+impl Options {
+    /// The `[options.<rule>]` table of a custom rule, if `deslopfy.toml` has one. A built-in
+    /// rule's options are the typed fields instead, checked when the file is read.
+    #[must_use]
+    pub fn custom(&self, rule: &str) -> Option<&toml::Table> {
+        self.custom.get(rule)
+    }
 }
 
 /// A parsed and validated `deslopfy.toml`.
@@ -66,13 +78,17 @@ struct RawPaths {
     exclude: Vec<String>,
 }
 
+/// Not `deny_unknown_fields`: any other table is kept for a custom rule, and checked against
+/// the rule list in [`Config::parse`] instead.
 #[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, rename_all = "kebab-case")]
 struct RawOptions {
     magic_number: RawMagicNumber,
     secret_in_debug: RawSecretInDebug,
     comment_without_why: RawCommentWithoutWhy,
     generic_error_message: RawGenericErrorMessage,
+    #[serde(flatten)]
+    custom: BTreeMap<String, toml::Table>,
 }
 
 #[derive(Deserialize, Default)]
@@ -97,6 +113,22 @@ struct RawCommentWithoutWhy {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct RawGenericErrorMessage {
     extra_generic_words: Vec<String>,
+}
+
+/// Every option table that is not a built-in rule's must name a rule of a custom check, or a
+/// typo in a table name would silently configure nothing.
+fn check_custom_tables(options: &RawOptions, rules: &[RuleInfo]) -> Result<(), Error> {
+    for name in options.custom.keys() {
+        let custom_rule = rules
+            .iter()
+            .any(|rule| rule.name == name && !is_builtin(rule.name));
+        if !custom_rule {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why and generic-error-message options, and any other table must name a rule of your own checks"
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Config {
@@ -158,7 +190,9 @@ impl Config {
             }
         }
         config.exclude = raw.paths.exclude;
+        check_custom_tables(&raw.options, rules)?;
         config.options = Options {
+            custom: raw.options.custom,
             exempt_callees: raw.options.magic_number.exempt_callees,
             extra_field_words: raw.options.secret_in_debug.extra_field_words,
             extra_why_words: raw.options.comment_without_why.extra_why_words,
@@ -224,6 +258,41 @@ mod tests {
     use super::Config;
     use crate::error::Error;
     use crate::rules::RULES;
+    use crate::rules::{RuleInfo, Tier};
+
+    #[test]
+    fn a_custom_rule_gets_its_options_table_and_an_unknown_table_is_an_error() {
+        let mut rules = RULES.to_vec();
+        rules.push(RuleInfo::new(
+            "unwrap-in-system",
+            Tier::Default,
+            "s",
+            "w",
+            "f",
+        ));
+        let config = Config::parse(
+            "[options.unwrap-in-system]\nsystems = [\"physics\"]\n",
+            &rules,
+        )
+        .expect("a custom rule's table parses");
+        let systems = config
+            .options
+            .custom("unwrap-in-system")
+            .and_then(|table| table.get("systems"))
+            .and_then(|value| value.as_array())
+            .map(Vec::len);
+        assert_eq!(systems, Some(1), "the table is handed over as written");
+        let unknown = Config::parse("[options.not-a-rule]\nx = 1\n", &rules);
+        assert!(
+            matches!(&unknown, Err(Error::Setup(message)) if message.contains("[options.not-a-rule]")),
+            "a table for no rule is rejected"
+        );
+        let builtin = Config::parse("[options.todo-marker]\nx = 1\n", &rules);
+        assert!(
+            builtin.is_err(),
+            "a built-in rule without options takes no table"
+        );
+    }
 
     fn parse(text: &str) -> Result<Config, Error> {
         Config::parse(text, &RULES)

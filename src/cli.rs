@@ -49,18 +49,61 @@ type Outcome = Result<ExitCode, Error>;
 /// `run_with(vec![Box::new(MyRules)])`.
 #[must_use]
 pub fn run_with(extra: Vec<Box<dyn Check>>) -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut invocation = std::env::args();
+    let program = Program::from_argv0(invocation.next().as_deref());
+    let args: Vec<String> = invocation.collect();
     let mut checks = vec![lint::builtin()];
     checks.extend(extra);
-    match run(&args, &checks) {
+    match run(&program, &args, &checks) {
         Ok(code) => code,
-        Err(error) => fail(&error),
+        Err(error) => fail(&program, &error),
     }
 }
 
-fn fail(error: &Error) -> ExitCode {
+/// How the binary was invoked, so a project's own `cargo-gamelint` works as `cargo gamelint`
+/// and its messages name that command instead of `cargo deslopfy`.
+struct Program {
+    /// The subcommand cargo passes as the first argument: the binary name without `cargo-`.
+    subcommand: String,
+    /// What the user types: `cargo gamelint`, or the bare binary name when it is no cargo
+    /// subcommand.
+    invoked: String,
+}
+
+impl Program {
+    fn from_argv0(argv0: Option<&str>) -> Self {
+        let stem = argv0
+            .map(Path::new)
+            .and_then(Path::file_stem)
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("cargo-deslopfy");
+        stem.strip_prefix("cargo-").map_or_else(
+            || Self {
+                subcommand: stem.to_owned(),
+                invoked: stem.to_owned(),
+            },
+            |subcommand| Self {
+                subcommand: subcommand.to_owned(),
+                invoked: format!("cargo {subcommand}"),
+            },
+        )
+    }
+
+    /// `text` with the built-in command name replaced by this one.
+    fn named(&self, text: &str) -> String {
+        text.replace("cargo deslopfy", &self.invoked)
+    }
+}
+
+fn fail(program: &Program, error: &Error) -> ExitCode {
     // a closed stderr leaves nobody to tell, so the exit code is all that is left
-    writeln!(std::io::stderr(), "deslopfy: {error}").unwrap_or(());
+    writeln!(
+        std::io::stderr(),
+        "{}: {}",
+        program.subcommand,
+        program.named(&error.to_string())
+    )
+    .unwrap_or(());
     ExitCode::from(EXIT_USAGE)
 }
 
@@ -92,10 +135,12 @@ fn lint_args(flags: &[&str]) -> Result<LintArgs, Error> {
     Ok(parsed)
 }
 
-fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
+fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
     // cargo hands the subcommand name to the binary as its first argument, so `cargo deslopfy
-    // rules` arrives as `deslopfy rules`
-    let args = args.strip_prefix(&["deslopfy".to_owned()]).unwrap_or(args);
+    // rules` arrives as `deslopfy rules` and `cargo gamelint rules` as `gamelint rules`
+    let args = args
+        .strip_prefix(std::slice::from_ref(&program.subcommand))
+        .unwrap_or(args);
     let command = parse_args(args)?;
     let infos = Rules::collect(checks)?;
     if let Command::Measure(rule) = &command
@@ -113,7 +158,7 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
         )));
     }
     if matches!(command, Command::Help) {
-        writeln!(std::io::stdout(), "{USAGE}")?;
+        writeln!(std::io::stdout(), "{}", program.named(USAGE))?;
         return Ok(ExitCode::SUCCESS);
     }
     let workspace = workspace::load(Path::new("."))?;
@@ -130,14 +175,14 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
         return list_rules(&rules);
     }
     let files = workspace::exclude(workspace.files, &config.exclude)?;
-    let (found, broken) = diagnostics(&files, &config, &rules, checks);
+    let (found, broken) = diagnostics(&files, &config, &rules, checks)?;
     warn_syntax_errors(&broken)?;
     match command {
         Command::Measure(rule) => measure(&files, &found, &rules, &rule),
         Command::Baseline => write_baseline(&workspace.root, &found),
         Command::Lint(lint_args) => {
             let kept = baseline::apply(found, &baseline::load(&workspace.root)?);
-            lint_report(&workspace.root, &lint_args, kept, files.len())
+            lint_report(program, &workspace.root, &lint_args, kept, files.len())
         }
         Command::Rules | Command::Help => Ok(ExitCode::SUCCESS),
     }
@@ -156,6 +201,9 @@ fn warn_syntax_errors(broken: &[SyntaxError]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Every finding by path, and the files that did not parse whole.
+type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>);
+
 /// Path, line and message of the first syntax error of a file.
 type SyntaxError = (String, usize, String);
 
@@ -164,7 +212,7 @@ fn diagnostics(
     config: &Config,
     rules: &Rules<'_>,
     checks: &[Box<dyn Check>],
-) -> (Vec<(String, Diag)>, Vec<SyntaxError>) {
+) -> Result<Linted, Error> {
     let refs: Vec<SourceRef<'_>> = files
         .iter()
         .map(|file| SourceRef {
@@ -176,10 +224,13 @@ fn diagnostics(
     let project = Project::build(&refs);
     let lint_one = |source: &SourceRef<'_>| {
         let file = SourceFile::new(source, &project, &config.options);
-        let found: Vec<(String, Diag)> = lint::lint_file(&file, checks, rules)
-            .into_iter()
-            .map(|diag| (source.path.to_owned(), diag))
-            .collect();
+        let found: Result<Vec<(String, Diag)>, Error> =
+            lint::lint_file(&file, checks, rules).map(|diags| {
+                diags
+                    .into_iter()
+                    .map(|diag| (source.path.to_owned(), diag))
+                    .collect()
+            });
         let broken = lint::first_syntax_error(source.text)
             .map(|(line, error)| (source.path.to_owned(), line, error));
         (found, broken)
@@ -194,21 +245,23 @@ fn diagnostics(
         let mut found = Vec::new();
         let mut broken = Vec::new();
         for handle in handles {
-            // re-raised because a check that panicked must not pass for one that found nothing
+            // re-raised because a panic outside a check is the engine's, and it must not pass
+            // for a file that found nothing
             let part = handle
                 .join()
                 .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked));
             for (file_found, file_broken) in part {
-                found.extend(file_found);
+                found.extend(file_found?);
                 broken.extend(file_broken);
             }
         }
-        (found, broken)
+        Ok((found, broken))
     })
 }
 
 /// Prints what is left after the baseline, narrowed to changed lines by `--changed-since`.
 fn lint_report(
+    program: &Program,
     root: &Path,
     lint_args: &LintArgs,
     kept: baseline::Outcome,
@@ -225,6 +278,7 @@ fn lint_report(
         None => kept.reported,
     };
     let report = Report {
+        program,
         found: &reported,
         shrunk: &kept.shrunk,
         file_count,
@@ -237,6 +291,7 @@ fn lint_report(
 
 /// What `lint` found, after the baseline and `--changed-since`.
 struct Report<'a> {
+    program: &'a Program,
     found: &'a [(String, Diag)],
     shrunk: &'a [(String, String, usize, usize)],
     file_count: usize,
@@ -287,7 +342,8 @@ impl Report<'_> {
         for (path, rule, was, now) in self.shrunk {
             writeln!(
                 out,
-                "{path}: [{rule}] fell from {was} to {now} finding(s), so the baseline is stale and would let it grow back; run `cargo deslopfy baseline` to shrink it"
+                "{path}: [{rule}] fell from {was} to {now} finding(s), so the baseline is stale and would let it grow back; run `{} baseline` to shrink it",
+                self.program.invoked
             )?;
         }
         writeln!(
