@@ -17,6 +17,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 - `mod_module_files` is denied: `src/lint.rs` + `src/lint/paths.rs`, never `mod.rs`.
 - Every item reachable from the public API has a doc that says why, not what (`missing_docs` is deny). Use plain `pub` for module-internal items and `pub(crate)` only on methods of public types.
 - No new dependencies unless unavoidable: the set is `ra_ap_syntax` (pinned), `serde`, `serde_json`, `toml`.
+- No types: a new rule cannot depend on type information. A rule that only works with types does not go into deslopfy; add a line to the typed-alternatives part of the README's "No type information (by design)" section (subsection 5) naming the clippy or dylint lint that covers that case.
 
 ## Module map
 

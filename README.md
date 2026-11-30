@@ -53,6 +53,135 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 
 Which default and opt-in rules are worth having depends on the project and its stack: review both lists (`cargo deslopfy rules`) and switch rules off or on to fit yours.
 
+## No type information (by design)
+
+### 1. The decision
+
+deslopfy reads only syntax: it has no type checker, and that will not change.
+
+### 2. Why
+
+- **Speed.** It runs without compiling the project. It reads 22 real projects in about 30 seconds, so it can run on every commit, in a pre-commit hook or inside an agent loop.
+- **No build, no network.** It needs only `cargo metadata --no-deps`. It downloads and compiles no dependency, so it works in a lean CI, offline, and in projects whose dependencies are heavy or broken.
+- **Works on code that does not compile.** A file with a syntax error is read as far as it parses. Code in the middle of a refactor, or written by an agent before it compiles, is still analysed.
+- **No nightly toolchain.** A typed lint (clippy, dylint) needs the compiler's toolchain and breaks with each new version; deslopfy pins only the parser.
+- **A simple API for your own rules.** A rule is a function over the syntax tree, with none of rustc's internal structures.
+- **Deterministic.** The result does not depend on enabled features, the target or the resolved dependency versions.
+
+### 3. What it means in practice
+
+The blind spots. Each snippet is a fixture (`tests/fixtures/no_type_information.rs`) that CI runs: the first form is reported, the second is not.
+
+- **A `Result` under another name.** A function counts as returning a `Result` when its return type mentions the name `Result`, so `Result<T>`, `io::Result<T>`, `anyhow::Result<T>` and a crate's own `type Result<T> = ..` all count. An alias with another name does not:
+
+  ```rust
+  type Res = Result<(), Failure>;
+  fn load_plain() -> Result<(), Failure> { Ok(()) }
+  fn load_aliased() -> Res { Ok(()) }
+
+  let _ = load_plain();   // drop-call-result
+  let _ = load_aliased(); // not reported
+  ```
+
+- **Inferred types.** A `let` without annotation is followed back to its initializer (`let r = save(); drop(r);` is judged by `save`), and `save` is known only when it is the crate's own, or in the table of known library calls. The type of a method receiver is known only from an annotation, from `self.field` or from `Type::ctor(..)`, not from what a function returns:
+
+  ```rust
+  fn annotated_receiver(handle: Handle) {
+      let _ = handle.send(1); // drop-call-result
+  }
+  fn inferred_receiver() {
+      let handle = make_handle();
+      let _ = handle.send(1); // not reported
+  }
+  ```
+
+- **Methods by name.** A method is tied to a type by its name and number of arguments. Where two types have a method of the same name, the crate fact is true only when every definition agrees (`Result` everywhere), so a call is reported only when it cannot mean the other one. That cuts false positives and costs findings:
+
+  ```rust
+  impl Disk  { fn persist(&self, key: u8) -> Result<(), Failure> { .. } }
+  impl Disk  { fn store(&self, key: u8)   -> Result<(), Failure> { .. } }
+  impl Cache { fn store(&self, key: u8) {} }
+
+  let _ = disk.persist(1); // drop-call-result
+  let _ = disk.store(1);   // not reported: `Cache::store` has no `Result`
+  ```
+
+  A call through `dyn Trait` or a generic is resolved the same way, by method name only.
+
+- **Dependencies.** Functions and types of other crates are opaque, except the built-in tables: `std::fs`, `std::io`, `File::open`/`create`, `std::thread::Builder`, `std::env::var`, `std::process::Command`, `std::net` and `std::sync::Barrier` in the std; `tokio::fs`; `reqwest` clients; `serde_json`, `toml` and `serde_yaml` deserializers; `dunce`:
+
+  ```rust
+  let _ = std::fs::remove_file("a");           // drop-call-result
+  let _ = fs_extra::remove_items(&["a"]);      // not reported
+  ```
+
+- **Macros.** The `macro_rules!` of the crate is read: each arm is checked once, as the function body it writes, at the definition, not at each call. Calls of other macros are not expanded: `select!`, `join!` and macro arguments written as a list of expressions (`format!`, `assert!`, `vec!` and the like) are read by the blocking, magic-number, security, `select!` and test rules, and a statement inside any other macro is not read. Proc-macros are not run.
+
+  ```rust
+  macro_rules! remove_own {
+      ($path:expr) => {
+          let _ = std::fs::remove_file($path); // drop-call-result
+      };
+  }
+  other::guard! {
+      let _ = std::fs::remove_file("a");       // not reported
+  }
+  ```
+
+- **`cfg` and features.** Only `cfg(test)` is understood. Every other `#[cfg]` branch is read as if active, so code that a feature switches off is still reported:
+
+  ```rust
+  #[cfg(feature = "blocking")]
+  async fn wait_blocking() { std::thread::sleep(DELAY); } // blocking-in-async
+  ```
+
+  A use that exists only under a feature counts as a use: `silenced-dead-code` leaves an `allow` alone when the item, or a mention of it, sits under a `cfg`.
+
+- **Trade-off.** These limits mostly cause **false negatives**: cases deslopfy misses. The rules are written to err on that side. When a limit causes a false positive, use `lint-allow(rule): reason`, or `Check::exempts` in a rule of your own.
+
+### 4. What deslopfy does to compensate
+
+- It collects facts from the whole crate: which functions return `Result`, which types are the crate's, which functions read the clock.
+- It resolves names through `use`.
+- It carries tables of std and popular crates.
+- **The CI corpus.** Every rule change is measured on 22 real projects pinned by commit before it lands. See [Corpus](#corpus).
+
+### 5. If you need type-aware analysis
+
+- **Use clippy alongside.** deslopfy complements clippy and does not replace it. The typed version of these cases:
+
+  | Case | Lint | Group |
+  |---|---|---|
+  | `let _ =` of any `#[must_use]` value, including a `Result` behind an alias | `clippy::let_underscore_must_use` | restriction |
+  | a `Result` or other `#[must_use]` value left unused | rustc's `unused_must_use` | on by default |
+  | a lock held across an `.await` | `clippy::await_holding_lock` | suspicious |
+  | `dbg!` | `clippy::dbg_macro` | restriction |
+  | `unwrap` on a `Result` or `Option` | `clippy::unwrap_used` | restriction |
+  | `expect` on a `Result` or `Option` | `clippy::expect_used` | restriction |
+  | a very large future | `clippy::large_futures` | pedantic |
+  | a future that is not `Send` | `clippy::future_not_send` | nursery |
+
+  Other clippy lints catch slop or hidden bugs too, but are off by default (`pedantic`, `restriction` or `nursery`), so deslopfy does not repeat them:
+
+  - errors and panics: `map_err_ignore`, `let_underscore_must_use`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `fallible_impl_from`, `unnecessary_wraps`;
+  - async and errors: `unused_async`, `match_wild_err_arm`, `large_futures`;
+  - numbers and time: `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, `manual_midpoint`, `unchecked_time_subtraction`;
+  - leftovers: `dbg_macro`, `todo`, `unimplemented`, `print_stdout`/`print_stderr` in libraries, `exit` outside `main`;
+  - silencing: `allow_attributes`, `allow_attributes_without_reason`;
+  - tests: `should_panic_without_expect`, `assertions_on_result_states`, `ignore_without_reason`, `assertions_on_constants`, `eq_op`;
+  - unsafe: `undocumented_unsafe_blocks` (also covers `unsafe impl Send`);
+  - other: `wildcard_imports`, `iter_over_hash_type`, `non_std_lazy_statics`, `read_zero_byte_vec`, and rustc's `unreachable_pub`.
+
+  In `clippy.toml`, set `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests`.
+
+- **Your own typed rule.** [dylint](https://github.com/trailofbits/dylint) runs lints written as dynamic libraries with access to rustc's type analysis. It is the path for a rule that depends on a type, such as "never call X on any type that implements Y".
+- **Your own typed tool, without compiling with rustc.** rust-analyzer's `ra_ap_hir` and `ra_ap_ide` crates give types from source. They are heavy and change incompatibly between versions, so expect a large dependency and frequent updates.
+- **Recommendation.** deslopfy in the fast loop (editor, pre-commit, agent), typed clippy in CI.
+
+### 6. Not planned
+
+A typed mode is not planned. It would lose the advantages in 2: speed, no build, code that does not compile, no nightly toolchain, determinism. Whoever needs types uses dylint or clippy.
+
 ## Rules
 
 | Rule | Tier | What it catches; how to fix |
@@ -190,21 +319,6 @@ keep the code and add `// lint-allow(<rule>): <the real reason>` on that line. N
 a constant, a wrapper or any other abstraction only to make a finding go away, and never reword a
 comment only so that it stops matching a rule.
 ```
-
-## Recommended clippy lints alongside
-
-These catch slop or hidden bugs too but are off by default (`pedantic`, `restriction` or `nursery`), so deslopfy does not repeat them:
-
-- errors and panics: `map_err_ignore`, `let_underscore_must_use`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `fallible_impl_from`, `unnecessary_wraps`;
-- async and errors: `unused_async`, `match_wild_err_arm`, `large_futures`;
-- numbers and time: `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, `manual_midpoint`, `unchecked_time_subtraction`;
-- leftovers: `dbg_macro`, `todo`, `unimplemented`, `print_stdout`/`print_stderr` in libraries, `exit` outside `main`;
-- silencing: `allow_attributes`, `allow_attributes_without_reason`;
-- tests: `should_panic_without_expect`, `assertions_on_result_states`, `ignore_without_reason`, `assertions_on_constants`, `eq_op`;
-- unsafe: `undocumented_unsafe_blocks` (also covers `unsafe impl Send`);
-- other: `wildcard_imports`, `iter_over_hash_type`, `non_std_lazy_statics`, `read_zero_byte_vec`, and rustc's `unreachable_pub`.
-
-In `clippy.toml`, set `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests`.
 
 ## Your own rules
 
