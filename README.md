@@ -1,6 +1,6 @@
 # deslopfy
 
-A deterministic linter for the slop and bug-prone choices that `rustc` and `clippy` do not catch: comments that narrate instead of explain, tests that cannot fail, errors that vanish, blocking calls in async code, secrets in `Debug`, SQL built by `format!`.
+A deterministic linter for the slop and bug-prone choices that `rustc` and `clippy` do not catch: comments that narrate instead of explain, tests that cannot fail, errors that vanish, copy-pasted function bodies, warnings silenced instead of fixed, blocking calls in async code, secrets in `Debug`, SQL built by `format!`.
 
 It parses with `ra_ap_syntax` (edition 2024, pinned) and resolves names only through `use` items. There are no types, so every result is reproducible and every message says what is wrong, why it matters and how to fix it, in one line. Clippy covers what needs types; deslopfy covers what name- and structure-level checks can.
 
@@ -43,6 +43,8 @@ Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every 
 
 There is no `warn` level: a finding fails the run. Adopt in existing code with the baseline below.
 
+A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks.
+
 ## Rules
 
 | Rule | Tier | What it catches; how to fix |
@@ -82,10 +84,10 @@ There is no `warn` level: a finding fails the run. Adopt in existing code with t
 | `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
 | `short-ident` | opt-in | a one-letter binding (not `i j x y`, tiny closures, or trait-impl parameters) |
 | `opaque-error-type` | opt-in | `Box<dyn Error>` or `Result<_, String>`; use a typed error |
-| `silenced-dead-code` | opt-in | `allow`/`expect` of `dead_code` or an `unused_*` lint, a `cfg_attr` that does it in one build, or an item named `_x` so rustc stops looking; wire it up or delete it (`#[cfg(test)]` if only tests use it). `pub` reachable means `pub` item, `pub` modules from a library root; items in `impl`/trait blocks are never counted as reachable |
+| `silenced-dead-code` | opt-in | `allow`/`expect` of `dead_code` or of an unused-code lint (`unused_imports`, `unused_variables`, `unused_mut`, `unused_assignments`, `unused_macros`, `unused_macro_rules`, `unused_labels`, `unused_extern_crates`), a `cfg_attr` that does it in some builds, or an item named `_x` so rustc stops looking. The message follows the use it can see: the allow suppresses nothing (the item is used), only tests use it (`#[cfg(test)]`), a field is never read, a variant is never constructed, a module compiled into both the library and a binary is dead in the binary, a `cfg_attr(C, ..)` should be `#[cfg(not(C))]` on the item, or the item is dead. Not reported: a `cfg_attr` on a platform or feature predicate (`target_*`, `unix`, `windows`, `feature`, `panic`) for an item used somewhere in the crate; foreign items (`extern` blocks, `#[no_mangle]`, `#[used]`, `#[link_name]`); a `_` name on a `#[doc(hidden)]` or reachable `pub` item; `repr(C)` fields; generated modules (`include!`); tests |
+| `duplicate-fn-body` | default | a function whose body is another's of the crate after renaming locals and parameters (40 tokens or more; strings and numbers stay as written); the finding sits on the later copy and names the first. Tests, `tests/`, generated files (`@generated`, `do not edit`) and copies under different `#[cfg]`s are exempt; hand-written trait impls for different types get their own message |
 | `step-comment` | opt-in | two `//` comments of one function numbered in sequence with code between them (`// 1.`, `// 2)`, `// Passo 3:` with a label from a closed list in several languages, the same all along); a plan written as a block of comments, `1.5 s`, and a spec reference (`RFC`, `§`, `step N of`) are not; extract each step into a named function |
-| `duplicate-fn-body` | default | a function whose body is another's of the crate after renaming locals and parameters (40 tokens or more; strings and numbers stay as written); the finding sits on the later copy and names the first. Tests are exempt; hand-written trait impls for different types get their own message |
-| `generic-error-message` | opt-in | an error message (`Err(..)`, `anyhow!`/`bail!`/`eyre!`, `.context`, `#[error]`, `.expect`, `panic!`) made only of words that never say what failed (`error`, `occurred`, `failed`, `something went wrong`, `request`, `operation`, `try again`, ..). A **floor**: `an error occurred while processing the request` is caught, a generic sentence with one specific word passes; add words of your language with `extra-generic-words` |
+| `generic-error-message` | opt-in | an error message (`Err(..)`, `anyhow!`/`bail!`/`eyre!`, `.context`, `#[error]`, `.expect`, `panic!`) made only of words that never say what failed (`error`, `occurred`, `failed`, `something went wrong`, `request`, `operation`, `try again`, ..). A **floor**: `an error occurred while processing the request` is caught, a generic sentence with one specific word passes; add words of your language with `extra-generic-words`. Also reported: an empty message, and `{name}` in a `.context`/`.expect`/`Err` string, which do not format and print the braces literally (use `.with_context(|| format!(..))`) |
 | `hedge-comment` | opt-in | a `//` comment that doubts its own code (`i think`, `hopefully`, `not sure`, `seems to work`, `should work`, ..); whole phrases, English only, not in docs or tests |
 | `debug-print-leftover` | opt-in | `print!`/`println!`/`eprint!`/`eprintln!` whose whole string is `here`/`got here`, starts with `DEBUG:`/`debug:`/`XXX:` or `[DEBUG]`, or is only a Debug placeholder (`{x:?}`); not tests, `examples/`, `benches/`, `>>> ` prompts |
 | `partial-cmp-unwrap` | opt-in | `partial_cmp(..).unwrap()`/`expect`/`unwrap_or(Equal)` inside a `sort_by`/`max_by`-style comparator; use `total_cmp` or `cmp` |
@@ -136,7 +138,17 @@ Unknown rules, tables or keys are exit 2 with the fix in the message. The intern
 
 ## Recommended clippy lints alongside
 
-`map_err_ignore`, `let_underscore_must_use`, `wildcard_imports`, `eq_op`, `assertions_on_constants`, `ignore_without_reason`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `iter_over_hash_type`, and `allow-unwrap-in-tests`/`allow-expect-in-tests`/`allow-panic-in-tests` in `clippy.toml`.
+These catch slop or hidden bugs too but are off by default (`pedantic`, `restriction` or `nursery`), so deslopfy does not repeat them:
+
+- errors and panics: `map_err_ignore`, `let_underscore_must_use`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `fallible_impl_from`, `unnecessary_wraps`;
+- numbers and time: `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, `manual_midpoint`, `unchecked_time_subtraction`;
+- leftovers: `dbg_macro`, `todo`, `unimplemented`, `print_stdout`/`print_stderr` in libraries, `exit` outside `main`;
+- silencing: `allow_attributes`, `allow_attributes_without_reason`;
+- tests: `should_panic_without_expect`, `assertions_on_result_states`, `ignore_without_reason`, `assertions_on_constants`, `eq_op`;
+- unsafe: `undocumented_unsafe_blocks` (also covers `unsafe impl Send`);
+- other: `wildcard_imports`, `iter_over_hash_type`, `non_std_lazy_statics`, `read_zero_byte_vec`, and rustc's `unreachable_pub`.
+
+In `clippy.toml`, set `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests`.
 
 ## Your own rules
 
@@ -171,6 +183,6 @@ fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPr
 
 ## Limits
 
-No types: rules match by name, arity and `use`-resolved paths (a `Result` alias is invisible; `self`-only method graph for `blocking-transitive`). Comment rules understand English only. Heuristics have false negatives by design; precision comes first.
+No types: rules match by name, arity and `use`-resolved paths (a `Result` alias is invisible; `self`-only method graph for `blocking-transitive`). Comment rules understand English only, except `step-comment`, whose numbers and step labels work in several languages. Heuristics have false negatives by design; precision comes first.
 
 License: MIT OR Apache-2.0.
