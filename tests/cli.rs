@@ -131,7 +131,7 @@ mod tests {
             stdout(&output)
         );
         assert!(
-            stdout(&output).contains("0 violation(s) in 1 file(s)"),
+            stdout(&output).contains("deslopfy: 0 violation(s) in 0 of 1 file(s)"),
             "summary"
         );
     }
@@ -557,6 +557,135 @@ mod tests {
         assert_eq!(output.status.code(), Some(2), "usage error");
     }
 
+    #[test]
+    fn github_format_prints_one_workflow_command_per_finding() {
+        let project = Project::new("github", &[("src/lib.rs", SHORT_NAME)]);
+        let output = project.run(&["--format", "github"]);
+        assert_eq!(output.status.code(), Some(1), "findings still fail the run");
+        let printed = stdout(&output);
+        let first = printed.lines().next().unwrap_or_default();
+        assert!(
+            first.starts_with("::error file=src/lib.rs,line=2,col=")
+                && first.contains(",title=todo-marker::"),
+            "annotation: {printed}"
+        );
+        assert!(
+            printed.contains("deslopfy: 1 violation(s) in 1 of 1 file(s)"),
+            "summary: {printed}"
+        );
+    }
+
+    #[test]
+    fn json_findings_carry_why_and_fix() {
+        let project = Project::new("json_why", &[("src/lib.rs", SHORT_NAME)]);
+        let document: serde_json::Value =
+            serde_json::from_str(&stdout(&project.run(&["--format", "json"])))
+                .expect("stdout is one JSON document");
+        for key in ["why", "fix"] {
+            let text = document.pointer(&format!("/findings/0/{key}"));
+            assert!(
+                text.and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| !text.is_empty()),
+                "{key}: {document}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_prints_the_crate_version() {
+        let project = Project::new("version", &[("src/lib.rs", "")]);
+        for flag in ["--version", "-V"] {
+            let output = project.run(&[flag]);
+            assert_eq!(output.status.code(), Some(0), "{flag}");
+            assert_eq!(
+                stdout(&output),
+                format!("deslopfy {}\n", env!("CARGO_PKG_VERSION"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_baseline_that_does_not_parse_says_to_regenerate_it() {
+        let project = Project::new(
+            "bad_baseline",
+            &[("src/lib.rs", ""), ("deslopfy-baseline.toml", "oops = [")],
+        );
+        let output = project.run(&[]);
+        assert_eq!(output.status.code(), Some(2), "a setup error");
+        assert!(
+            stderr(&output).contains("deslopfy-baseline.toml")
+                && stderr(&output).contains("cargo deslopfy baseline")
+                && !stderr(&output).contains("deslopfy.toml:"),
+            "{}",
+            stderr(&output)
+        );
+    }
+
+    /// A project with one finding in `src/lib.rs` and a Latin-1 file that is not valid UTF-8.
+    fn with_latin1(name: &str, config: &str) -> Project {
+        let project = Project::new(name, &[("src/lib.rs", SHORT_NAME)]);
+        std::fs::write(project.dir.join("src/latin1.rs"), b"// caf\xe9\n")
+            .expect("project file is writable");
+        if !config.is_empty() {
+            project.write("deslopfy.toml", config);
+        }
+        project
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_skipped_with_a_warning() {
+        let output = with_latin1("latin1", "").run(&[]);
+        assert_eq!(output.status.code(), Some(1), "the other file is linted");
+        assert!(
+            stdout(&output).contains("src/lib.rs:2:"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(
+            stderr(&output).contains("warning: src/latin1.rs: not valid UTF-8"),
+            "{}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn an_excluded_file_that_is_not_utf8_gives_no_warning() {
+        let config = "[paths]\nexclude = [\"src/latin1.rs\"]\n";
+        let output = with_latin1("latin1_excluded", config).run(&[]);
+        assert_eq!(output.status.code(), Some(1), "the other file is linted");
+        assert!(
+            !stderr(&output).contains("UTF-8"),
+            "no warning: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn changed_since_compares_against_the_merge_base() {
+        let project = Project::new(
+            "merge_base",
+            &[("src/lib.rs", "pub fn first() {\n    // TODO: old\n}\n")],
+        );
+        project.git(&["init", "--quiet"]);
+        project.git(&["checkout", "--quiet", "-b", "main"]);
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "base"]);
+        project.git(&["checkout", "--quiet", "-b", "feature"]);
+        project.git(&["checkout", "--quiet", "main"]);
+        project.write(
+            "src/lib.rs",
+            "pub fn first() {\n    // TODO: edited on main\n}\n",
+        );
+        project.git(&["commit", "--quiet", "-am", "main moves on"]);
+        project.git(&["checkout", "--quiet", "feature"]);
+        let output = project.run(&["--changed-since", "main"]);
+        assert!(
+            !stdout(&output).contains("src/lib.rs:2:"),
+            "a line only main changed is not the branch's: {}",
+            stdout(&output)
+        );
+    }
+
     /// A committed project with one finding-free file, and a `git` that runs in it.
     fn committed(name: &str, config: &[&str]) -> Project {
         let project = Project::new(name, &[("src/lib.rs", "pub fn first() {}\n")]);
@@ -695,14 +824,14 @@ mod tests {
 
     #[test]
     fn a_custom_binary_runs_as_its_own_cargo_subcommand() {
-        let project = Project::new("gamelint", &[("src/lib.rs", "")]);
+        let project = Project::new("mylint", &[("src/lib.rs", "")]);
         let built = project.run_example("custom_rule", &["rules"]);
         assert_eq!(built.status.code(), Some(0), "the example builds and runs");
         let example = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
             .parent()
             .expect("the binary is in a directory")
             .join("examples/custom_rule");
-        let renamed = project.dir.join("cargo-gamelint");
+        let renamed = project.dir.join("cargo-mylint");
         let copied = std::fs::copy(&example, &renamed).expect("the example binary is copied");
         assert!(copied > 0, "the copy is not empty");
         let as_cargo = |args: &[&str]| {
@@ -712,20 +841,29 @@ mod tests {
                 .output()
                 .expect("the renamed binary runs")
         };
-        let listing = as_cargo(&["gamelint", "rules"]);
+        let listing = as_cargo(&["mylint", "rules"]);
         assert_eq!(listing.status.code(), Some(0), "{}", stderr(&listing));
         assert!(
             stdout(&listing).contains("println-in-lib"),
             "cargo passes the subcommand name first: {}",
             stdout(&listing)
         );
-        let typo = as_cargo(&["gamelint", "lnt"]);
+        let typo = as_cargo(&["mylint", "lnt"]);
         assert_eq!(typo.status.code(), Some(2), "a usage error");
         assert!(
-            stderr(&typo).contains("cargo gamelint measure")
+            stderr(&typo).contains("cargo mylint measure")
                 && !stderr(&typo).contains("cargo deslopfy"),
             "the usage names the custom command: {}",
             stderr(&typo)
+        );
+        let version = as_cargo(&["mylint", "--version"]);
+        assert_eq!(
+            stdout(&version),
+            format!("mylint (deslopfy {})\n", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(
+            stdout(&as_cargo(&["mylint"])).starts_with("mylint: "),
+            "the summary names the binary"
         );
     }
 
