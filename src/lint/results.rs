@@ -136,8 +136,9 @@ pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
         ChannelSends::Ignored
     };
     swallowed_errors(cx, root);
-    log_without_cause(cx, root);
-    if let Some(facts) = file.file_facts().facts {
+    let facts = file.file_facts().facts;
+    log_without_cause(cx, root, uses, facts);
+    if let Some(facts) = facts {
         dropped_results(cx, root, uses, facts, sends);
         if !is_bench_or_build_script(file.path()) {
             results_to_default(cx, root, uses, facts);
@@ -937,6 +938,9 @@ fn fallible_source(
         parsed |= parses_in_arguments(call);
         expr = peel(call.receiver()?);
     }
+    if !parsed && is_env_lookup(&expr) {
+        return None;
+    }
     if let ast::Expr::MethodCallExpr(call) = &expr {
         return source_method(call, uses, facts, parsing, sends);
     }
@@ -944,6 +948,29 @@ fn fallible_source(
         return None;
     };
     source_function(call, uses, facts, parsing, parsed)
+}
+
+/// `var("NAME")` / `var_os("NAME")`, a function or a method of any type: an absent variable
+/// is the expected case, so only a parse of its value can lose something.
+fn is_env_lookup(expr: &ast::Expr) -> bool {
+    const LOOKUPS: [&str; 2] = ["var", "var_os"];
+    let (name, args) = if let ast::Expr::MethodCallExpr(call) = expr {
+        (
+            call.name_ref().map(|n| n.text().to_owned()),
+            call.arg_list(),
+        )
+    } else if let ast::Expr::CallExpr(call) = expr {
+        let callee = call.expr().and_then(|callee| {
+            let ast::Expr::PathExpr(path) = callee else {
+                return None;
+            };
+            segments(&path.path()?)?.pop()
+        });
+        (callee, call.arg_list())
+    } else {
+        return false;
+    };
+    arg_count(args) == 1 && name.is_some_and(|name| LOOKUPS.contains(&name.as_str()))
 }
 
 /// Whether a closure or path given to `map`/`and_then` parses the value, as in
@@ -1213,30 +1240,108 @@ fn names_payload(pat: Option<ast::Pat>) -> bool {
         if ident.name().is_some_and(|name| name.text() != "_" && !ERROR_NAMES.contains(&name.text())))
 }
 
+/// The name bound by `Err(_name)`, `None` for `_` and `..`.
+fn bound_name(pat: Option<ast::Pat>) -> Option<String> {
+    let Some(ast::Pat::TupleStructPat(tuple)) = pat else {
+        return None;
+    };
+    let Some(ast::Pat::IdentPat(ident)) = tuple.fields().next() else {
+        return None;
+    };
+    Some(ident.name()?.text().to_owned())
+}
+
+/// Whether `body` reads `name`, as an argument or as an inline format capture (`{_err}`).
+fn reads_name(body: &SyntaxNode, name: &str) -> bool {
+    let (plain, spec) = (format!("{{{name}}}"), format!("{{{name}:"));
+    body.descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .any(|tok| tok.text() == name || tok.text().contains(&plain) || tok.text().contains(&spec))
+}
+
+/// `Err(_)` of a call whose every definition in the crate returns `Result<_, E>` with `E` the
+/// value it was given (`try_send(req) -> Result<Rx, Req>`): there is no error to log.
+fn hands_value_back(scrutinee: Option<ast::Expr>, uses: &Uses, facts: Option<&CrateFacts>) -> bool {
+    let (Some(scrutinee), Some(facts)) = (scrutinee, facts) else {
+        return false;
+    };
+    let scrutinee = peel(scrutinee);
+    if let ast::Expr::MethodCallExpr(call) = &scrutinee {
+        return call.name_ref().is_some_and(|name| {
+            super::naming::crate_receiver(call, uses, facts)
+                && facts.method_hands_back_error(name.text(), arg_count(call.arg_list()))
+        });
+    }
+    if let ast::Expr::CallExpr(call) = &scrutinee {
+        return hands_back_call(call, uses, facts);
+    }
+    false
+}
+
+fn hands_back_call(call: &ast::CallExpr, uses: &Uses, facts: &CrateFacts) -> bool {
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let Some(name) = segments(&path).and_then(|mut all| all.pop()) else {
+        return false;
+    };
+    facts.owns(&path, uses, None) == Some(true)
+        && facts.function_hands_back_error(&name, arg_count(call.arg_list()))
+}
+
 /// An error branch (`Err(_) => ..`, `if let Err(_) = ..`) that logs but whose pattern discards
 /// the error, so the log cannot say why.
-fn log_without_cause(cx: &mut Findings<'_>, root: &SyntaxNode) {
-    let branches = root
+fn log_without_cause(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: Option<&CrateFacts>,
+) {
+    let arms = root
         .descendants()
         .filter_map(ast::MatchArm::cast)
         .filter(|arm| ignores_error(arm.pat().as_ref(), "Err") && !names_payload(arm.pat()))
-        .filter_map(|arm| Some((arm.syntax().clone(), arm.expr()?.syntax().clone())))
-        .chain(
-            root.descendants()
-                .filter_map(ast::IfExpr::cast)
-                .filter_map(|branch| {
-                    let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
-                        return None;
-                    };
-                    if !ignores_error(test.pat().as_ref(), "Err") || names_payload(test.pat()) {
-                        return None;
-                    }
-                    let body = branch.then_branch()?;
-                    Some((branch.syntax().clone(), body.syntax().clone()))
-                }),
-        );
-    for (whole, body) in branches {
-        if calls_log_macro(&body) && !cx.in_test(&whole) {
+        .filter_map(|arm| {
+            let scrutinee = arm
+                .syntax()
+                .ancestors()
+                .find_map(ast::MatchExpr::cast)
+                .and_then(|whole| whole.expr());
+            Some((
+                arm.syntax().clone(),
+                arm.expr()?.syntax().clone(),
+                arm.pat(),
+                scrutinee,
+            ))
+        });
+    let if_lets = root
+        .descendants()
+        .filter_map(ast::IfExpr::cast)
+        .filter_map(|branch| {
+            let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
+                return None;
+            };
+            if !ignores_error(test.pat().as_ref(), "Err") || names_payload(test.pat()) {
+                return None;
+            }
+            let body = branch.then_branch()?;
+            Some((
+                branch.syntax().clone(),
+                body.syntax().clone(),
+                test.pat(),
+                test.expr(),
+            ))
+        });
+    for (whole, body, pat, scrutinee) in arms.chain(if_lets) {
+        let read_back = bound_name(pat).is_some_and(|name| name != "_" && reads_name(&body, &name));
+        if calls_log_macro(&body)
+            && !read_back
+            && !hands_value_back(scrutinee, uses, facts)
+            && !cx.in_test(&whole)
+        {
             cx.at(
                 start(&whole),
                 LOG_CAUSE_RULE,

@@ -18,6 +18,47 @@ fn bare(path: &Path) {
     }
 }
 
+//@ file: src/handback.rs
+struct Gate;
+struct Rx;
+struct Req;
+
+impl Gate {
+    fn try_send(&self, req: Req) -> Result<Rx, Req> { Err(req) }
+    fn check(&self, key: u8) -> Result<u8, Failure> { Ok(key) }
+}
+
+fn handed_back(gate: Gate, req: Req) {
+    match gate.try_send(req) {
+        Ok(_) => {}
+        Err(_) => debug!("not ready"),
+    }
+    match gate.check(1) {
+        Ok(_) => {}
+        Err(_) => debug!("check failed"), //~ log-without-cause
+    }
+}
+
+//@ file: src/used.rs
+fn used(path: &Path) {
+    match fetch(path) {
+        Ok(value) => use_it(value),
+        Err(_err) => debug!("fetch failed: {}", _err),
+    }
+    match fetch(path) {
+        Ok(value) => use_it(value),
+        Err(_err) => debug!("fetch failed: {_err}"),
+    }
+    match fetch(path) {
+        Ok(value) => use_it(value),
+        Err(_err) => debug!("fetch failed: {:?}", wrap(&_err)),
+    }
+    match fetch(path) {
+        Ok(value) => use_it(value),
+        Err(_err) => debug!("fetch failed"), //~ log-without-cause
+    }
+}
+
 //@ file: src/clean.rs
 fn clean(path: &Path) {
     match tx.try_send(req) {

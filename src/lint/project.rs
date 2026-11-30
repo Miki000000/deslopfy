@@ -167,6 +167,10 @@ pub struct CrateFacts {
     /// Same keys, true only when every definition declares a `Result`.
     every_method_returns: BTreeMap<(String, usize), bool>,
     every_function_returns: BTreeMap<(String, usize), bool>,
+    /// `(name, arity, is_method)`, true only when every definition returns `Result<_, E>` with
+    /// `E` equal to `Self` or to the written type of one of its parameters: the `Err` hands a
+    /// value back instead of reporting a failure.
+    hands_back: BTreeMap<(String, usize, bool), bool>,
     /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
     /// from one is computed afresh on every call.
     pub(crate) clock_fns: BTreeMap<String, usize>,
@@ -316,6 +320,26 @@ impl CrateFacts {
         self.every_method_returns
             .get(&(name.to_owned(), arity))
             .copied()
+    }
+
+    /// Whether every crate method called `name` with `arity` parameters returns its own `Self`
+    /// or one of its parameters in the `Err` of a `Result`.
+    #[must_use]
+    pub fn method_hands_back_error(&self, name: &str, arity: usize) -> bool {
+        self.hands_back_for((name, arity, true))
+    }
+
+    /// [`CrateFacts::method_hands_back_error`] for free and associated functions.
+    #[must_use]
+    pub fn function_hands_back_error(&self, name: &str, arity: usize) -> bool {
+        self.hands_back_for((name, arity, false))
+    }
+
+    fn hands_back_for(&self, (name, arity, is_method): (&str, usize, bool)) -> bool {
+        self.hands_back
+            .get(&(name.to_owned(), arity, is_method))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// How many functions and methods of the crate are called `name`: a call by a name that
@@ -967,6 +991,37 @@ fn record_returns(
     *some.entry((name.to_owned(), arity)).or_default() |= returns_result;
     *every.entry((name.to_owned(), arity)).or_insert(true) &= returns_result;
 }
+fn returns_param_in_err(function: &ast::Fn) -> bool {
+    let Some(ast::Type::PathType(returned)) = function.ret_type().and_then(|written| written.ty())
+    else {
+        return false;
+    };
+    let Some(segment) = returned.path().and_then(|path| path.segment()) else {
+        return false;
+    };
+    if segment
+        .name_ref()
+        .is_none_or(|name| name.text() != "Result")
+    {
+        return false;
+    }
+    let Some(error) = segment
+        .generic_arg_list()
+        .and_then(|args| args.generic_args().nth(1))
+    else {
+        return false;
+    };
+    let error = error.syntax().text().to_string();
+    error == "Self"
+        || function.param_list().is_some_and(|list| {
+            list.params().any(|param| {
+                param
+                    .ty()
+                    .is_some_and(|ty| ty.syntax().text() == error.as_str())
+            })
+        })
+}
+
 /// What callers can see of a function: its name, arity, bool parameters and whether it returns
 /// a `Result`.
 fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
@@ -990,6 +1045,10 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
                 .any(|segment| segment.text() == "Result")
         });
     record_returns(facts, (&fn_name, arity), is_method, returns_result);
+    *facts
+        .hands_back
+        .entry((fn_name.clone(), arity, is_method))
+        .or_insert(true) &= returns_param_in_err(function);
     if !is_method
         && let Some(owner) = enclosing_type(function.syntax())
         && let Some(wrapped) = function
