@@ -11,11 +11,14 @@ use super::project::CrateFacts;
 use crate::check::SourceFile;
 
 /// Phrases that announce unfinished work in a `//` or `/* */` comment; matched as whole words.
-const COMMENT_PHRASES: [&[&str]; 11] = [
+const COMMENT_PHRASES: [&[&str]; 4] = [
     &["for", "now"],
     &["not", "yet", "implemented"],
     &["in", "a", "real", "implementation"],
     &["for", "simplicity"],
+];
+/// Phrases that elide code on purpose; an example file is a demonstration, so they are fine there.
+const ELISION_PHRASES: [&[&str]; 7] = [
     &["in", "production", "you", "would"],
     &["in", "a", "real", "application"],
     &["for", "demonstration", "purposes"],
@@ -133,7 +136,7 @@ const NEUTRAL_ATTRS: [&str; 7] = [
 
 pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
     let root = file.tree();
-    token_rules(cx, root);
+    token_rules(cx, root, in_examples(file.path()));
     if !is_example_or_bench(file.path()) {
         debug_prints(cx, root);
     }
@@ -189,7 +192,7 @@ pub fn has_phrase(text: &[String], phrase: &[&str]) -> bool {
         .any(|window| window.iter().zip(phrase).all(|(word, want)| word == want))
 }
 
-fn token_rules(cx: &mut Findings<'_>, root: &SyntaxNode) {
+fn token_rules(cx: &mut Findings<'_>, root: &SyntaxNode, example: bool) {
     for tok in root
         .descendants_with_tokens()
         .filter_map(SyntaxElement::into_token)
@@ -204,7 +207,7 @@ fn token_rules(cx: &mut Findings<'_>, root: &SyntaxNode) {
                 cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
             }
         } else if is_comment(tok.kind()) {
-            comment_rules(cx, &tok, offset);
+            comment_rules(cx, &tok, offset, example);
         }
     }
 }
@@ -218,12 +221,12 @@ const fn is_comment(kind: SyntaxKind) -> bool {
     )
 }
 
-fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
+fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize, example: bool) {
     let spoken = super::split_allow(tok.text()).map_or_else(|| tok.text(), |(_, reason)| reason);
     let raw = spoken.to_ascii_lowercase();
     let text = words(&raw);
     let is_doc = tok.kind() != SyntaxKind::COMMENT;
-    if is_deferral(cx, tok, &text, &raw) {
+    if is_deferral(cx, tok, &text, &raw, example) {
         cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
     }
     if is_narrative(&text, &raw, is_doc) {
@@ -249,12 +252,23 @@ fn says_itself_deferred(text: &[String]) -> bool {
             .is_none_or(|next| DEFERRAL_CONTINUATIONS.contains(&next.as_str()))
 }
 
-fn is_deferral(cx: &Findings<'_>, tok: &SyntaxToken, text: &[String], raw: &str) -> bool {
+fn is_deferral(
+    cx: &Findings<'_>,
+    tok: &SyntaxToken,
+    text: &[String],
+    raw: &str,
+    example: bool,
+) -> bool {
     let is_doc = tok.kind() != SyntaxKind::COMMENT;
     let temporary = text.windows(2).any(|pair| match pair {
         [first, second] => first == "temporary" && TEMPORARY_NOUNS.contains(&second.as_str()),
         _ => false,
     });
+    let elided = !is_doc
+        && !example
+        && ELISION_PHRASES
+            .iter()
+            .any(|phrase| has_phrase(text, phrase));
     let phrases: &[&[&str]] = if is_doc {
         &DOC_PHRASES
     } else {
@@ -265,6 +279,7 @@ fn is_deferral(cx: &Findings<'_>, tok: &SyntaxToken, text: &[String], raw: &str)
             || (text.iter().any(|word| word == "mock")
                 && !tok.parent().is_some_and(|parent| cx.in_test(&parent))));
     phrases.iter().any(|phrase| has_phrase(text, phrase))
+        || elided
         || temporary
         || loose_word
         || (is_doc && says_item_unimplemented(&sentences_of(tok, raw)))
@@ -310,6 +325,33 @@ fn expect_available(version: Option<&str>) -> bool {
         .and_then(|version| version.split('.').nth(1))
         .and_then(|minor| minor.parse::<u32>().ok())
         .is_none_or(|minor| minor >= EXPECT_MIN_MINOR)
+}
+
+fn in_examples(path: &str) -> bool {
+    path.split('/').any(|part| part == "examples")
+}
+
+/// The directories under the last `tests/` of a path, without the file name.
+fn dirs_under_tests(path: &str) -> Vec<&str> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some(at) = parts.iter().rposition(|part| *part == "tests") else {
+        return Vec::new();
+    };
+    let end = parts.len().saturating_sub(1);
+    parts.get(at + 1..end).unwrap_or_default().to_vec()
+}
+
+const COMPILE_TEST_DIRS: [&str; 3] = ["fail", "pass", "ui"];
+
+fn is_compile_test_input(path: &str) -> bool {
+    dirs_under_tests(path)
+        .iter()
+        .any(|dir| COMPILE_TEST_DIRS.contains(dir))
+}
+
+/// A helper module shared by integration tests: each test crate uses only part of it.
+fn is_shared_test_module(path: &str) -> bool {
+    !dirs_under_tests(path).is_empty()
 }
 
 fn is_crate_root(path: &str) -> bool {
@@ -410,7 +452,39 @@ fn named_lints(open: &[&str]) -> String {
     }
 }
 
+fn report_inner(
+    cx: &mut Findings<'_>,
+    file: &SourceFile<'_>,
+    attr: &ast::Attr,
+    kind: &str,
+    open: &[&str],
+) {
+    let at_root = is_crate_root(file.path())
+        && attr.syntax().parent().map(|node| node.kind()) == Some(SyntaxKind::SOURCE_FILE);
+    let fix = if at_root {
+        "set it in the `[lints]` table of `Cargo.toml` with a comment giving the reason".to_owned()
+    } else {
+        format!(
+            "put {} on the one item that needs it",
+            narrow_form(expect_available(file.rust_version()))
+        )
+    };
+    cx.at(
+        start(attr.syntax()),
+        "blanket-expect",
+        format!(
+            "`#![{kind}(..)]` silences {} for a whole module; {fix}",
+            named_lints(open)
+        ),
+    );
+}
+
 fn blanket_expect(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    if is_compile_test_input(file.path()) {
+        return;
+    }
+    let shared = is_shared_test_module(file.path());
+    let skip_tests = file.options().blanket_expect_skip_tests;
     let narrow = narrow_form(expect_available(file.rust_version()));
     for attr in file.tree().descendants().filter_map(ast::Attr::cast) {
         let path = attrs::path_of(&attr);
@@ -423,32 +497,21 @@ fn blanket_expect(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
         if attr_explained(&attr) {
             continue;
         }
+        if skip_tests && cx.in_test(attr.syntax()) {
+            continue;
+        }
+        let spare_dead_code = shared && attr.excl_token().is_some();
         let lints = lints_with_notes(&attr);
         let open: Vec<&str> = lints
             .iter()
-            .filter(|(_, explained)| !explained)
+            .filter(|(lint, explained)| !(*explained || (spare_dead_code && lint == "dead_code")))
             .map(|(lint, _)| lint.as_str())
             .collect();
         if !lints.is_empty() && open.is_empty() {
             continue;
         }
         if attr.excl_token().is_some() {
-            let at_root = is_crate_root(file.path())
-                && attr.syntax().parent().map(|node| node.kind()) == Some(SyntaxKind::SOURCE_FILE);
-            let fix = if at_root {
-                "set it in the `[lints]` table of `Cargo.toml` with a comment giving the reason"
-                    .to_owned()
-            } else {
-                format!("put {narrow} on the one item that needs it")
-            };
-            cx.at(
-                start(attr.syntax()),
-                "blanket-expect",
-                format!(
-                    "`#![{kind}(..)]` silences {} for a whole module; {fix}",
-                    named_lints(&open)
-                ),
-            );
+            report_inner(cx, file, &attr, kind, &open);
             continue;
         }
         if let Some(group) = open.iter().find(|lint| LINT_GROUPS.contains(lint)) {

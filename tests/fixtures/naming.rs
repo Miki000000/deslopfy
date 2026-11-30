@@ -28,14 +28,14 @@ impl App {
         self.set_wrap(true);
         self.with_color(true);
         self.case_insensitive(true);
-        self.reverse(true); //~ bool-literal-arg
+        self.reverse(true); //~ bool-literal-arg: hides what it means
         self.move_cursor(1, true); //~ bool-literal-arg
         step(rows, false); //~ bool-literal-arg
         file.read(true);
         std::fs::OpenOptions::new().create(true);
         ratatui::step(rows, false);
         let flag = std::convert::identity(true);
-        mixed(1, false, true); //~ bool-literal-arg: `mixed(_, false, true)`
+        mixed(1, false, true); //~ bool-literal-arg: hide what they mean
         mixed(1, /* wanter = */ false, /*loud:*/ true);
         flags.insert(1, true);
         self.insert(1, true); //~ bool-literal-arg

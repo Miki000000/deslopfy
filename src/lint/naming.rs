@@ -121,19 +121,25 @@ fn bool_literal_args(
             .iter()
             .map(|&index| param_label(facts, &callee, list.len(), index))
             .collect();
+        let labels = names.join(", ");
         let (noun, fix) = if names.len() == 1 {
-            ("a bare bool", "replace the bool parameter with an enum")
+            (
+                format!("a bare bool ({labels}) that hides what it means"),
+                "replace the bool parameter with an enum",
+            )
         } else {
-            ("bare bools", "replace the bool parameters with enums")
+            (
+                format!("bare bools ({labels}) that hide what they mean"),
+                "replace the bool parameters with enums",
+            )
         };
         cx.at(
             start(first.syntax()),
             "bool-literal-arg",
             format!(
-                "`{}({})` passes {noun} ({}) that hide what they mean; {fix} whose variants name the choices",
+                "`{}({})` passes {noun}; {fix} whose variants name the choices",
                 callee.name,
-                shown.join(", "),
-                names.join(", ")
+                shown.join(", ")
             ),
         );
     }
