@@ -349,7 +349,9 @@ fn is_argument_name(comment: &PlainComment) -> bool {
     !comment.joins && !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
-fn states_why(prose: &str, extra_why: &[String]) -> bool {
+/// Whether a comment's text gives a reason; shared with the rules that accept a comment as the
+/// reason for something, so "a reason" means one thing.
+pub fn states_why(prose: &str, extra_why: &[String]) -> bool {
     words(prose).iter().any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
     }) || {
