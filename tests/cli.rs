@@ -583,6 +583,23 @@ mod tests {
     }
 
     #[test]
+    fn changed_since_sees_a_path_with_a_space() {
+        let project = committed("spaced", &[]);
+        project.write("src/sp ace.rs", "pub fn first() {}\n");
+        project.write("src/my dir/x.rs", "pub fn first() {}\n");
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "spaced"]);
+        project.write("src/sp ace.rs", "pub fn first() {}\n// TODO: new\n");
+        project.write("src/my dir/x.rs", "pub fn first() {}\n// TODO: new\n");
+        let output = project.run(&["--changed-since", "HEAD"]);
+        let printed = stdout(&output);
+        assert!(
+            printed.contains("src/sp ace.rs:2:") && printed.contains("src/my dir/x.rs:2:"),
+            "a changed file with a space in its path is matched: {printed}"
+        );
+    }
+
+    #[test]
     fn changed_since_ignores_the_users_diff_prefix_settings() {
         for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
             let project = committed(&setting.replace('.', "_"), &[setting]);

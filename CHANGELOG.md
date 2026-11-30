@@ -23,7 +23,7 @@
 - `result-to-default` reports `match call { Ok(v) => v, Err(_) => 0 }` (also through a `let` bound to the call) when the `Err` arm is a literal, a constant or binding, an empty constructor (`new`, `default`, `empty`) or `vec![]`; `Err(_) => Default::default()` stays with `swallowed-error`, and an arm that binds the error, returns, panics or calls `unreachable_unchecked()` is not reported.
 
 ### Fixed
-- `--changed-since` saw no change in a file whose path git quotes (`src/ação/mod.rs`, printed as `"src/a\303\247..."`), nor in any tracked file when `diff.noprefix` or `diff.mnemonicPrefix` is set: deslopfy now passes `core.quotePath=false` and its own `a/`/`b/` prefixes, decodes quoted paths, and reads untracked files NUL-separated.
+- `--changed-since` saw no change in a file whose path git quotes (`src/ação/mod.rs`, printed as `"src/a\303\247..."`), nor in any tracked file when `diff.noprefix` or `diff.mnemonicPrefix` is set: deslopfy now passes `core.quotePath=false` and its own `a/`/`b/` prefixes, decodes quoted paths, drops the TAB git puts after a path with a space (`src/sp ace.rs`), and reads untracked files NUL-separated.
 - The table of fallible library calls counts only free functions of `std::io`, `std::fs`, `tokio::fs` and `dunce`, without the handles (`stdin`, `stdout`, `stderr`, `sink`, `empty`, `repeat`, `dunce::simplified`): `let _ = io::stdin()`, `io::BufReader::new(f)`, `io::Error::other(..)`, `fs::OpenOptions::new()` and `fs::Permissions::from(..)` are not `Result`s.
 - `result-to-default` counts a negative literal (`Err(_) => -1`) as a made-up default.
 - `select-timer-reset` reports `sleep_until(deadline())` when every crate function of that name reads the clock (`now()`); a getter of a stored deadline stays unreported.

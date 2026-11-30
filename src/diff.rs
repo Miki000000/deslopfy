@@ -55,6 +55,8 @@ impl Changed {
         let mut current: Option<String> = None;
         for line in diff.lines() {
             if let Some(path) = line.strip_prefix("+++ ") {
+                // git ends the line with a TAB when the path holds a space, so `patch` reads it whole
+                let path = path.strip_suffix('\t').unwrap_or(path);
                 current = unquote(path).strip_prefix("b/").map(str::to_owned);
                 continue;
             }
@@ -167,6 +169,15 @@ fn git(root: &Path, args: &[&str]) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Changed, unquote};
+
+    #[test]
+    fn the_tab_after_a_path_with_a_space_is_not_part_of_it() {
+        let diff = "--- a/src/sp ace.rs\t\n+++ b/src/sp ace.rs\t\n@@ -1,0 +2 @@\n+x\n";
+        assert!(
+            Changed::from_diff(diff).contains("src/sp ace.rs", 2),
+            "the path is read without its trailing TAB"
+        );
+    }
 
     #[test]
     fn quoted_paths_are_decoded() {
