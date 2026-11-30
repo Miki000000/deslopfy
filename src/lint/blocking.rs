@@ -12,6 +12,8 @@ mod tasks;
 
 const RULE: &str = "blocking-in-async";
 const PROBE_RULE: &str = "blocking-fs-probe";
+/// Directory or file names whose code is test support.
+const TEST_PATH_PARTS: [&str; 3] = ["test", "tests", "testing"];
 const TRANSITIVE_RULE: &str = "blocking-transitive";
 const UNANALYZABLE_RULE: &str = "unanalyzable-macro";
 /// No async API shares these names, so the receiver type does not matter.
@@ -113,6 +115,8 @@ impl Site {
 /// keys when the callee's module is unknown (a glob import), of which at most one exists.
 pub struct Call {
     pub offset: usize,
+    /// Start of the async body the call sits in: one finding per blocking leaf per scope.
+    pub scope: usize,
     pub keys: Vec<FnKey>,
     pub shown: String,
 }
@@ -164,24 +168,78 @@ pub fn check(
         let msg = site_message(&site);
         cx.at(site.offset, site.rule, msg);
     }
-    let Some(facts) = file.facts else { return };
+    let Some(facts) = file.facts.filter(|_| !in_test_path(path)) else {
+        return;
+    };
     let calls: Vec<Call> = found
         .calls
         .into_iter()
         .filter(|call| !cx.in_test_at(root, call.offset))
         .filter(|call| !in_startup(&startup, call.offset))
         .collect();
+    report_chains(cx, facts, calls);
+}
+
+/// Test helpers block on purpose: any directory or file stem named like a test module.
+fn in_test_path(path: &str) -> bool {
+    path.split('/')
+        .map(|part| part.strip_suffix(".rs").unwrap_or(part))
+        .any(|part| TEST_PATH_PARTS.contains(&part))
+}
+
+struct ChainGroup {
+    scope: usize,
+    leaf: String,
+    offset: usize,
+    shown: String,
+    chain: String,
+    more: usize,
+}
+
+/// One finding per blocking leaf and spelled call per async body, on its first call site; calls
+/// written differently stay apart so each receiver or path is still named.
+fn report_chains(cx: &mut Findings<'_>, facts: &CrateFacts, calls: Vec<Call>) {
+    let mut groups: Vec<ChainGroup> = Vec::new();
     for call in calls {
-        if let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) {
-            cx.at(
-                call.offset,
-                TRANSITIVE_RULE,
-                format!(
-                    "`{}` blocks: {chain}; that stalls the runtime worker, so break the chain at the first link by making that callee async or calling it through `spawn_blocking`",
-                    call.shown
-                ),
-            );
+        let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) else {
+            continue;
+        };
+        let leaf = chain.rsplit(" → ").next().unwrap_or_default().to_owned();
+        if let Some(group) = groups.iter_mut().find(|group| {
+            group.scope == call.scope && group.leaf == leaf && group.shown == call.shown
+        }) {
+            group.more += 1;
+        } else {
+            groups.push(ChainGroup {
+                scope: call.scope,
+                leaf,
+                offset: call.offset,
+                shown: call.shown,
+                chain,
+                more: 0,
+            });
         }
+    }
+    for ChainGroup {
+        offset,
+        shown,
+        chain,
+        more,
+        ..
+    } in groups
+    {
+        let extra = match more {
+            0 => String::new(),
+            1 => "; 1 more call site in this function reaches the same blocking call".to_owned(),
+            n => format!("; {n} more call sites in this function reach the same blocking call"),
+        };
+        cx.at(
+            offset,
+            TRANSITIVE_RULE,
+            format!(
+                "`{shown}` blocks: {chain}; that stalls the runtime worker, so break the chain at the first link by making that callee async or calling it through `spawn_blocking`{extra}"
+            ),
+        );
     }
 }
 
@@ -400,6 +458,7 @@ fn visit_body(body: &SyntaxNode, walk: &Walk<'_>, out: &mut Found) {
             Finding::Site(rule, what) => out.sites.push(Site { offset, rule, what }),
             Finding::Call(keys, shown) => out.calls.push(Call {
                 offset,
+                scope: (walk.map)(usize::from(body.text_range().start())),
                 keys,
                 shown,
             }),
