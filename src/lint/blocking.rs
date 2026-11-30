@@ -1,7 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, WalkEvent};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize, WalkEvent};
 
 use super::Findings;
+use super::attrs;
 use super::flow;
 use super::macros::{self, Body};
 use super::paths::Uses;
@@ -19,6 +22,8 @@ const METADATA_FNS: [&str; 2] = ["metadata", "symlink_metadata"];
 /// Methods that pass a `Result`'s value through.
 const UNWRAPS: [&str; 3] = ["unwrap", "expect", "ok"];
 const TRANSITIVE_RULE: &str = "blocking-transitive";
+/// How many of the async functions that reach one blocking call the message names.
+const REACH_NAMED: usize = 3;
 const UNANALYZABLE_RULE: &str = "unanalyzable-macro";
 /// No async API shares these names, so the receiver type does not matter.
 const ALWAYS_BLOCKING: [&str; 7] = [
@@ -119,8 +124,8 @@ impl Site {
 /// keys when the callee's module is unknown (a glob import), of which at most one exists.
 pub struct Call {
     pub offset: usize,
-    /// Start of the async body the call sits in: one finding per blocking leaf per scope.
-    pub scope: usize,
+    /// The function the async body sits in.
+    pub func: String,
     pub keys: Vec<FnKey>,
     pub shown: String,
 }
@@ -172,16 +177,11 @@ pub fn check(
         let msg = site_message(&site);
         cx.at(site.offset, site.rule, msg);
     }
-    let Some(facts) = file.facts.filter(|_| !in_test_path(path)) else {
+    let Some(facts) = file.facts else {
         return;
     };
-    let calls: Vec<Call> = found
-        .calls
-        .into_iter()
-        .filter(|call| !cx.in_test_at(root, call.offset))
-        .filter(|call| !in_startup(&startup, call.offset))
-        .collect();
-    report_chains(cx, facts, calls);
+    let calls = live_calls(found.calls, root, path, cx.is_test_file());
+    report_chains(cx, facts, calls, path);
 }
 
 /// Test helpers block on purpose: any directory or file stem named like a test module.
@@ -191,59 +191,100 @@ fn in_test_path(path: &str) -> bool {
         .any(|part| TEST_PATH_PARTS.contains(&part))
 }
 
-struct ChainGroup {
-    scope: usize,
-    leaf: String,
-    offset: usize,
-    shown: String,
-    chain: String,
-    more: usize,
+/// The calls that count: not in test code, not in a test path, not in an entry point's start-up.
+fn live_calls(calls: Vec<Call>, root: &SyntaxNode, path: &str, test_file: bool) -> Vec<Call> {
+    if in_test_path(path) {
+        return Vec::new();
+    }
+    let startup = startup_zones(root, path);
+    calls
+        .into_iter()
+        .filter(|call| !in_test_code(root, call.offset, test_file))
+        .filter(|call| !in_startup(&startup, call.offset))
+        .collect()
 }
 
-/// One finding per blocking leaf and spelled call per async body, on its first call site; calls
-/// written differently stay apart so each receiver or path is still named.
-fn report_chains(cx: &mut Findings<'_>, facts: &CrateFacts, calls: Vec<Call>) {
-    let mut groups: Vec<ChainGroup> = Vec::new();
+fn in_test_code(root: &SyntaxNode, offset: usize, test_file: bool) -> bool {
+    test_file
+        || u32::try_from(offset)
+            .ok()
+            .and_then(|at| root.token_at_offset(TextSize::from(at)).right_biased())
+            .and_then(|tok| tok.parent())
+            .is_some_and(|parent| attrs::in_test(&parent))
+}
+
+/// The async call sites of a file, for the crate-wide count of who reaches each blocking leaf.
+pub fn async_calls(root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>, path: &str) -> Vec<Call> {
+    let walk = Walk {
+        uses,
+        origin: &file.origin,
+        facts: file.facts,
+        anchor: None,
+        map: &|offset| offset,
+    };
+    let mut found = Found::default();
+    async_bodies(root, None, &walk, &mut found);
+    live_calls(found.calls, root, path, file.is_test_file)
+}
+
+/// One finding per blocking leaf for the whole crate, at its first call site in crate order
+/// (path, then offset); the facts hold every site, so the choice does not depend on lint order.
+fn report_chains(cx: &mut Findings<'_>, facts: &CrateFacts, calls: Vec<Call>, path: &str) {
     for call in calls {
-        let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) else {
+        let Some((chain, leaf)) = facts.blocking_chain_of(&call.keys) else {
             continue;
         };
-        let leaf = chain.rsplit(" → ").next().unwrap_or_default().to_owned();
-        if let Some(group) = groups.iter_mut().find(|group| {
-            group.scope == call.scope && group.leaf == leaf && group.shown == call.shown
-        }) {
-            group.more += 1;
-        } else {
-            groups.push(ChainGroup {
-                scope: call.scope,
-                leaf,
-                offset: call.offset,
-                shown: call.shown,
-                chain,
-                more: 0,
-            });
-        }
-    }
-    for ChainGroup {
-        offset,
-        shown,
-        chain,
-        more,
-        ..
-    } in groups
-    {
-        let extra = match more {
-            0 => String::new(),
-            1 => "; 1 more call site in this function reaches the same blocking call".to_owned(),
-            n => format!("; {n} more call sites in this function reach the same blocking call"),
+        let Some(reach) = facts.blocking_reach(&leaf) else {
+            continue;
         };
+        let is_first = reach
+            .keys()
+            .next()
+            .is_some_and(|(first, at)| first == path && *at == call.offset);
+        if !is_first {
+            continue;
+        }
+        let shown = &call.shown;
+        let extra = reach_note(reach);
         cx.at(
-            offset,
+            call.offset,
             TRANSITIVE_RULE,
             format!(
-                "`{shown}` blocks: {chain}; that stalls the runtime worker, so break the chain at the first link by making that callee async or calling it through `spawn_blocking`{extra}"
+                "`{shown}` blocks: {chain}; that stalls the runtime worker, so fix the blocking call at the end of the chain (make it async or run it through `spawn_blocking`){extra}"
             ),
         );
+    }
+}
+
+/// How many async functions reach the leaf and the first of them; empty for one call site.
+fn reach_note(reach: &BTreeMap<(String, usize), String>) -> String {
+    let mut functions: Vec<&str> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for ((path, _), name) in reach {
+        if seen.insert((path, name)) {
+            functions.push(name);
+        }
+    }
+    let sites = reach.len();
+    let count = functions.len();
+    let named = functions
+        .iter()
+        .take(REACH_NAMED)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (count, sites) {
+        (1, 1) => String::new(),
+        (1, _) => format!("; reached from 1 async function through {sites} call sites: {named}"),
+        _ => {
+            let more = count.saturating_sub(REACH_NAMED);
+            let rest = if more == 0 {
+                String::new()
+            } else {
+                format!(" (+{more} more)")
+            };
+            format!("; reached from {count} async functions: {named}{rest}")
+        }
     }
 }
 
@@ -334,8 +375,8 @@ fn node_range(node: &SyntaxNode) -> std::ops::Range<usize> {
 
 /// A `#[tokio::main]`-style function, or the top-level `async fn main` of a crate or binary root.
 fn is_entry_point(function: &ast::Fn, path: &str) -> bool {
-    let attributed = super::attrs::attrs_of(function.syntax()).any(|attr| {
-        let segments = super::attrs::path_of(&attr);
+    let attributed = attrs::attrs_of(function.syntax()).any(|attr| {
+        let segments = attrs::path_of(&attr);
         matches!(segments.as_slice(), [runtime, last]
             if last == "main" && MAIN_RUNTIMES.contains(&runtime.as_str()))
     });
@@ -436,6 +477,14 @@ fn is_async(node: &SyntaxNode) -> bool {
         .any(|element| element.kind() == SyntaxKind::ASYNC_KW)
 }
 
+/// Name of the function an async body sits in, for the message that lists who reaches a leaf.
+fn enclosing_fn_name(body: &SyntaxNode) -> String {
+    body.ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.name())
+        .map_or_else(|| "{async block}".to_owned(), |name| name.text().to_owned())
+}
+
 /// Nested async bodies and macro-nested async bodies are left to `async_bodies`.
 fn visit_body(body: &SyntaxNode, walk: &Walk<'_>, out: &mut Found) {
     let mut events = body.preorder();
@@ -462,7 +511,7 @@ fn visit_body(body: &SyntaxNode, walk: &Walk<'_>, out: &mut Found) {
             Finding::Site(rule, what) => out.sites.push(Site { offset, rule, what }),
             Finding::Call(keys, shown) => out.calls.push(Call {
                 offset,
-                scope: (walk.map)(usize::from(body.text_range().start())),
+                func: enclosing_fn_name(body),
                 keys,
                 shown,
             }),

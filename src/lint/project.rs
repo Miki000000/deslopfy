@@ -232,6 +232,9 @@ pub struct CrateFacts {
     pub(crate) constructors: BTreeMap<(String, String), bool>,
     functions: BTreeMap<FnKey, FnInfo>,
     blocking: BTreeMap<FnKey, Blocking>,
+    /// Per blocking leaf (`what at file:line`): every async call site that reaches it, as
+    /// `(file, offset)` to the enclosing function, so one finding can stand for all of them.
+    reach: BTreeMap<String, BTreeMap<(String, usize), String>>,
 }
 
 impl CrateFacts {
@@ -286,6 +289,18 @@ impl CrateFacts {
                 Blocking::Via(next) => current = next,
             }
         }
+    }
+
+    /// The chain of the first of `keys` that blocks, with its leaf (the last hop).
+    pub(crate) fn blocking_chain_of(&self, keys: &[FnKey]) -> Option<(String, String)> {
+        let chain = keys.iter().find_map(|key| self.blocking_chain(key))?;
+        let leaf = chain.rsplit(" → ").next().unwrap_or_default().to_owned();
+        Some((chain, leaf))
+    }
+
+    /// Every async call site that reaches `leaf`, in crate order.
+    pub(crate) fn blocking_reach(&self, leaf: &str) -> Option<&BTreeMap<(String, usize), String>> {
+        self.reach.get(leaf)
     }
 
     /// Whether a free or associated function of the crate named `name` with `arity` parameters
@@ -583,7 +598,30 @@ impl Project {
             facts.close_over_calls();
             facts.close_over_helpers();
         }
+        project.record_reach(&parsed);
         project
+    }
+
+    /// Groups every async call site of the crate by the blocking leaf its chain ends in.
+    fn record_reach(&mut self, parsed: &[(&SourceRef<'_>, SyntaxNode, Uses)]) {
+        let mut reached = Vec::new();
+        for (file, root, uses) in parsed {
+            let located = self.file(file);
+            let Some(facts) = located.facts else {
+                continue;
+            };
+            for call in blocking::async_calls(root, uses, &located, file.path) {
+                if let Some((_, leaf)) = facts.blocking_chain_of(&call.keys) {
+                    let site = (file.path.to_owned(), call.offset);
+                    reached.push((file.location.krate.clone(), leaf, site, call.func));
+                }
+            }
+        }
+        for (krate, leaf, site, func) in reached {
+            if let Some(facts) = self.crates.get_mut(&krate) {
+                facts.reach.entry(leaf).or_default().extend([(site, func)]);
+            }
+        }
     }
 
     /// Whether the whole file is test code: under a `tests/` directory, or the file of a

@@ -9,20 +9,20 @@ pub fn read_cfg() -> String {
 }
 
 async fn once_per_function() {
-    ensure_dir(); //~ blocking-transitive
+    ensure_dir(); //~ blocking-transitive: reached from 3 async functions
     ensure_dir();
     read_cfg(); //~ blocking-transitive
     ensure_dir();
 }
 
 async fn separate_function() {
-    ensure_dir(); //~ blocking-transitive
+    ensure_dir();
 }
 
 async fn separate_block() {
-    ensure_dir(); //~ blocking-transitive
+    ensure_dir();
     let task = async {
-        ensure_dir(); //~ blocking-transitive
+        ensure_dir();
     };
 }
 
