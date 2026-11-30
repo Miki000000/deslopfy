@@ -79,7 +79,7 @@ fn narrative() {
     run();
     // changed to a vec, because order matters //~ narrative-comment
     run();
-    // as requested in review, the list is sorted //~ narrative-comment
+    // as requested, the list is sorted //~ narrative-comment
     run();
     // fixed: off by one, because slices are half open //~ narrative-comment
     run();
@@ -119,7 +119,7 @@ fn narrative() {
     run();
     // the field is length-prefixed: u32, then the bytes
     run();
-    // as requested by the client, the list is sorted //~ narrative-comment
+    // as requested by the client, the list is sorted
     // bind the key as requested
     // added the sort as requested //~ narrative-comment
     // Previously, attempting to bind a value would panic if it was out of range.
@@ -145,7 +145,7 @@ fn doc_narrative() {}
 fn doc_loose_words() {}
 
 mod docs {
-    //! as requested in review, this module is temporary //~ narrative-comment
+    //! as requested, this module is temporary //~ narrative-comment
 }
 
 fn names() {

@@ -297,16 +297,17 @@ const EDIT_VERBS: [&str; 8] = [
     "refactored",
 ];
 
-/// A request told as history: the comment also names an edit, or says who asked (`by ..`,
-/// `in review`). A bare request only describes what the code does.
+/// A request told as history: the comment opens with it and does not name who asked, or it
+/// also names an edit. A bare `as requested` mid-sentence only describes what the code does.
 fn says_as_requested(text: &[String]) -> bool {
     text.windows(2).enumerate().any(|(index, pair)| {
         pair == ["as", "requested"]
-            && (text.iter().any(|word| EDIT_VERBS.contains(&word.as_str()))
-                || text
-                    .get(index + 2)
-                    .is_some_and(|next| next == "by" || next == "in"))
+            && ((index == 0 && text.get(2).is_none_or(|next| next != "by")) || has_edit_verb(text))
     })
+}
+
+fn has_edit_verb(text: &[String]) -> bool {
+    text.iter().any(|word| EDIT_VERBS.contains(&word.as_str()))
 }
 
 /// `Previously ..` in a test explains the bug it guards, and `.. would ..` describes the old behaviour.
@@ -653,9 +654,8 @@ fn doc_names_format(name: &ast::Name, suffix: Option<&str>) -> bool {
         .trim_start_matches('_')
         .to_ascii_lowercase();
     item.children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .filter(|tok| tok.kind() == SyntaxKind::OUTER_DOC_COMMENT)
-        .map(|tok| tok.text().to_ascii_lowercase())
+        .filter(|child| child.kind() == SyntaxKind::DOC_COMMENT)
+        .map(|child| child.to_string().to_ascii_lowercase())
         .any(|doc| {
             words(&doc)
                 .iter()
