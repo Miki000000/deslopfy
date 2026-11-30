@@ -7,6 +7,7 @@ silenced-dead-code = "on"
 step-comment = "on"
 duplicate-fn-body = "on"
 hedge-comment = "on"
+debug-print-leftover = "on"
 generic-error-message = "on"
 
 [paths]

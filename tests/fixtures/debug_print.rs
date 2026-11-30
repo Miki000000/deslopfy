@@ -1,0 +1,44 @@
+//@ rules: debug-print-leftover
+//@ file: src/main.rs
+fn main() {
+    println!("{config:?}"); //~ debug-print-leftover: looks like debugging
+    println!("here"); //~ debug-print-leftover
+    eprintln!("Here!"); //~ debug-print-leftover
+    println!("got here"); //~ debug-print-leftover
+    println!("DEBUG: value is {}", value); //~ debug-print-leftover
+    println!("debug: {}", value); //~ debug-print-leftover
+    eprintln!("[DEBUG] loaded"); //~ debug-print-leftover
+    println!("XXX: remove me"); //~ debug-print-leftover
+    println!("{:?}", value); //~ debug-print-leftover
+    println!("{:#?}", value); //~ debug-print-leftover
+    println!("{x:#?}"); //~ debug-print-leftover
+}
+
+//@ file: src/clean.rs
+fn shown() {
+    print!(">>> ");
+    println!("Here are your results");
+    println!("config: {config:?}");
+    println!("{}", value);
+    println!("here you go: {}", name);
+    println!("debugger attached");
+    println!("{:?} and more", value);
+    println!("Debugging is on");
+}
+
+#[test]
+fn in_a_test() {
+    println!("here");
+    println!("{value:?}");
+}
+
+//@ file: examples/demo.rs
+fn main() {
+    println!("here");
+    println!("{value:?}");
+}
+
+//@ file: benches/speed.rs
+fn bench() {
+    println!("{value:?}");
+}

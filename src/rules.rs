@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 41] = [
+pub const RULES: [RuleInfo; 42] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -404,4 +404,11 @@ pub const RULES: [RuleInfo; 41] = [
         "verify the code, then state what is known or delete the comment",
     )
     .on_comment(),
+    rule(
+        "debug-print-leftover",
+        Tier::OptIn,
+        "a `println!`-style print that is a marker (`here`), a labelled debug line (`DEBUG: ..`) or only a Debug dump (`{x:?}`); remove it or log a real message",
+        "debug output left in production prints on every run, and Debug output is not meant for users",
+        "remove the print, or log a message that says what the value is",
+    ),
 ];

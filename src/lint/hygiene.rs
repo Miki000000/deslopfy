@@ -82,8 +82,11 @@ const NEUTRAL_ATTRS: [&str; 7] = [
     "track_caller",
 ];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>, path: &str) {
     token_rules(cx, root);
+    if !is_example_or_bench(path) {
+        debug_prints(cx, root);
+    }
     test_assertions(cx, root, file.facts);
     blanket_expect(cx, root);
     version_suffixes(cx, root);
@@ -528,6 +531,86 @@ fn unused_underscore_params(cx: &mut Findings<'_>, root: &SyntaxNode, facts: &Cr
                 start(name.syntax()),
                 "unused-underscore-param",
                 format!("`{}` is a parameter of `{fn_name}` that nothing reads, and nothing outside it requires; remove it from the signature and its callers", name.text()),
+            );
+        }
+    }
+}
+
+const DEBUG_PRINT_RULE: &str = "debug-print-leftover";
+const PRINT_MACROS: [&str; 4] = ["print", "println", "eprint", "eprintln"];
+const HERE_MARKERS: [&str; 3] = ["here", "here!", "got here"];
+const DEBUG_PREFIXES: [&str; 2] = ["debug", "xxx"];
+
+fn is_example_or_bench(path: &str) -> bool {
+    ["examples/", "benches/"]
+        .iter()
+        .any(|dir| path.starts_with(dir) || path.contains(&format!("/{dir}")))
+}
+
+/// A format string that is only one Debug placeholder: `{:?}`, `{x:?}`, `{:#?}`, `{x:#?}`.
+fn is_bare_debug_dump(format: &str) -> bool {
+    let trimmed = format.trim();
+    let Some(inside) = trimmed
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let Some((name, spec)) = inside.split_once(':') else {
+        return false;
+    };
+    !inside.contains(['{', '}'])
+        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && matches!(spec, "?" | "#?")
+}
+
+/// `debug: ..`, a second marker word of the same kind, or `[debug] ..`: a label a person puts to find a line.
+fn has_debug_label(format: &str) -> bool {
+    let text = format.trim_start();
+    DEBUG_PREFIXES.iter().any(|label| {
+        let lower = text.to_lowercase();
+        let wanted = *label;
+        lower
+            .strip_prefix(wanted)
+            .is_some_and(|rest| rest.starts_with(':'))
+            || lower
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_prefix(wanted))
+                .is_some_and(|rest| rest.starts_with(']'))
+    })
+}
+
+/// A print that is a marker (`here`), a labelled debug line, or only a Debug dump: output only
+/// its author wanted while working on the code, left in production.
+fn debug_prints(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+        let named = mac
+            .path()
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| PRINT_MACROS.contains(&name.text()));
+        let format = mac.token_tree().and_then(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .find(|tok| tok.kind() == SyntaxKind::STRING)
+        });
+        let (true, Some(format)) = (named, format) else {
+            continue;
+        };
+        let open = format.text().find('"').map_or(0, |at| at + 1);
+        let close = format
+            .text()
+            .rfind('"')
+            .unwrap_or_else(|| format.text().len());
+        let text = format.text().get(open..close.max(open)).unwrap_or_default();
+        let marker = HERE_MARKERS.contains(&text.trim().to_lowercase().as_str());
+        if (marker || has_debug_label(text) || is_bare_debug_dump(text))
+            && !cx.in_test(mac.syntax())
+        {
+            cx.at(
+                start(mac.syntax()),
+                DEBUG_PRINT_RULE,
+                format!("`{}` looks like debugging left in the code, and prints on every run; remove it, or log a message that says what it shows", text.trim()),
             );
         }
     }
