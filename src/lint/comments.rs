@@ -40,7 +40,18 @@ const OPERATOR_WORDS: [(&str, &str); 12] = [
 /// English, plus the unambiguous reason words of Portuguese and Spanish (`porque`, `pois`,
 /// `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`), the languages
 /// teams most often comment in; `extra-why-words` adds the rest.
-const WHY_WORDS: [&str; 13] = [
+const WHY_WORDS: [&str; 24] = [
+    "must",
+    "need",
+    "needs",
+    "needed",
+    "required",
+    "requires",
+    "guarantee",
+    "guarantees",
+    "invariant",
+    "ensure",
+    "ensures",
     "because",
     "since",
     "so",
@@ -58,6 +69,10 @@ const WHY_WORDS: [&str; 13] = [
 /// A comment that opens with one of these states its reason by convention (a safety argument,
 /// a known limit, a measured cost, an invariant), so it needs no `because`.
 const REASON_TAGS: [&str; 4] = ["SAFETY:", "shortcut:", "PERF:", "INVARIANT:"];
+/// `NOTE:` and `NOTE(who):` open a comment in any case; the note is the reason.
+const NOTE_TAG: &str = "note";
+/// Phrases of constraint or intent whose words alone are not reasons.
+const WHY_PHRASES: [&str; 5] = ["in case", "make sure", "to avoid", "in order to", "so that"];
 
 const WHY_MSG: &str = "comment says what the code does, not why, so it rots when the code changes; delete it, or keep only a reason, constraint or workaround the code cannot show";
 const REDUNDANT_COMMENT_MSG: &str = "comment restates the code next to it and will drift from it; delete it, or rename or extract a function so the code explains itself";
@@ -337,7 +352,19 @@ fn is_argument_name(comment: &PlainComment) -> bool {
 fn states_why(prose: &str, extra_why: &[String]) -> bool {
     words(prose).iter().any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
-    }) || prose.to_lowercase().contains("in case")
+    }) || {
+        let spaced = words(prose).join(" ");
+        WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
+    } || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
+        || is_note(prose)
+}
+
+fn is_note(prose: &str) -> bool {
+    let (Some(head), Some(rest)) = (prose.get(..NOTE_TAG.len()), prose.get(NOTE_TAG.len()..))
+    else {
+        return false;
+    };
+    head.eq_ignore_ascii_case(NOTE_TAG) && rest.starts_with([':', '('])
 }
 
 fn header_idents(node: &SyntaxNode) -> HashSet<String> {
@@ -442,9 +469,7 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], options: &Options)
                 format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
             );
         }
-    } else if !states_why(&body, &options.extra_why_words)
-        && !REASON_TAGS.iter().any(|tag| body.starts_with(tag))
-    {
+    } else if !states_why(&body, &options.extra_why_words) {
         cx.diag(head.line, "comment-without-why", WHY_MSG.into());
     }
 }
