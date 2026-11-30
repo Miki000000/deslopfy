@@ -140,3 +140,66 @@ fn main() {
 fn run(path: &Path) {
     let text = std::fs::read_to_string(path).unwrap_or_default(); //~ result-to-default
 }
+
+//@ file: src/settings.rs
+use std::env;
+use std::fs;
+
+struct Tokens;
+
+impl Tokens {
+    fn parse(&self) -> Option<u8> { None }
+}
+
+fn conversions(s: &str, text: &str, tokens: Tokens) {
+    let port = s.parse::<u16>().unwrap_or(8080); //~ result-to-default: `parse`
+    let trimmed = s.trim().parse::<u16>().map(|p| p + 1).unwrap_or(0); //~ result-to-default
+    let home = env::var("HOME").unwrap_or_default(); //~ result-to-default: `var`
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into()); //~ result-to-default
+    let byte = u8::from_str_radix(s, 16).unwrap_or(0); //~ result-to-default: `from_str_radix`
+    let addr = Ipv4Addr::from_str(s).unwrap_or(Ipv4Addr::LOCALHOST); //~ result-to-default
+    let json: Settings = serde_json::from_str(text).unwrap_or_default(); //~ result-to-default
+    let bytes: Settings = serde_json::from_slice(text.as_bytes()).unwrap_or_default(); //~ result-to-default
+    let saved: Settings = toml::from_str(text).unwrap_or_default(); //~ result-to-default
+    let own = tokens.parse().unwrap_or(0);
+    let os = env::var_os("HOME").unwrap_or_default();
+    let kept = s.parse::<u16>().ok();
+    let checked = s.parse::<u16>()?;
+}
+
+fn matched(s: &str, path: &Path) {
+    let n = match s.parse::<u8>() { Ok(v) => v, Err(_) => 0 }; //~ result-to-default: `parse`
+    let bytes = match fs::read(path) { Ok(b) => b, Err(_) => Vec::new() }; //~ result-to-default
+    let len = match fs::read(path) { Ok(b) => b.len(), Err(..) => { 0 } }; //~ result-to-default
+    let named = match fs::read(path) { Ok(b) => b, Err(_ignored) => vec![] }; //~ result-to-default
+    let fallback = match s.parse::<u8>() { Err(_) => LIMIT, Ok(v) => v }; //~ result-to-default
+    let bound = match s.parse::<u8>() { Ok(v) => v, Err(e) => { warn!("{e}"); 0 } };
+    let returned = match s.parse::<u8>() { Ok(v) => v, Err(_) => return };
+    let panicked = match s.parse::<u8>() { Ok(v) => v, Err(_) => panic!("bad number") };
+    let defaulted = match s.parse::<u8>() { Ok(v) => v, Err(_) => Default::default() };
+    let other = match lookup(s) { Some(v) => v, None => 0 };
+    let computed = match s.parse::<u8>() { Ok(v) => v, Err(_) => recompute(s) };
+}
+
+#[cfg(test)]
+mod settings_tests {
+    fn port(s: &str) -> u16 {
+        s.parse().unwrap_or(8080)
+    }
+}
+
+// `Tokens::parse` above makes an inferred `parse()` ambiguous in this crate.
+fn ambiguous(s: &str) -> u16 {
+    s.parse().unwrap_or(8080)
+}
+
+fn via_binding(s: &str, x: u64) -> u8 {
+    let parsed = s.parse::<u8>();
+    let saturated = match u32::try_from(x) { Err(_) => u32::MAX, Ok(v) => v };
+    match parsed { Ok(v) => v, Err(_) => 0 } //~ result-to-default
+}
+
+fn unreachable(path: &Path) -> Vec<u8> {
+    let a = match fs::read(path) { Ok(b) => b, Err(_) => unsafe { hint::unreachable_unchecked() } };
+    match fs::read(path) { Ok(b) => b, Err(_) => hint::unreachable_unchecked() }
+}

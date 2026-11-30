@@ -235,7 +235,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "result-to-default",
         Tier::Core,
-        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) turning a fallible call into a default in production code; handle the error",
+        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) or a `match` with an `Err(_)` default turning a fallible call into a default in production code; handle the error",
         "turning a failure into a default makes it look like a valid value",
         "handle the error",
     ),

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `result-to-default` reports parsing calls that fail on bad input: `str::parse` (`s.parse::<u16>().unwrap_or(8080)`; an inferred `parse()` only when the crate has no `parse()` of its own), `std::env::var`, `T::from_str`/`from_str_radix` and the `from_*` functions of `serde_json`, `toml` and `serde_yaml`. `.parse().ok()` that keeps the `Option` stays unreported.
+- `result-to-default` reports `match call { Ok(v) => v, Err(_) => 0 }` (also through a `let` bound to the call) when the `Err` arm is a literal, a constant or binding, an empty constructor (`new`, `default`, `empty`) or `vec![]`; `Err(_) => Default::default()` stays with `swallowed-error`, and an arm that binds the error, returns, panics or calls `unreachable_unchecked()` is not reported.
+
+### Fixed
+- `cargo test` passes on a clean clone: the CLI tests build the `custom_rule` example with `cargo run` instead of expecting its binary in `target/`.
+- `rust-version` is 1.98, what the pinned `ra_ap_syntax` needs; `rust-toolchain.toml` pins it and the pre-commit hook no longer needs a nix shell at a fixed path (`DESLOPFY_DEVSHELL` still selects one).
+
 ## 0.3.0
 
 ### Changed (breaking)

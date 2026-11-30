@@ -54,7 +54,7 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `unanalyzable-macro` | core | a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler` |
 | `unresolved-glob` | core | a glob import of a std module the linter cannot resolve; import the names you use |
 | `drop-call-result` | default | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
-| `result-to-default` | core | `.unwrap_or*`/`.map_or*` (also after `.ok()`) turning a fallible call into a default in production code; handle the error |
+| `result-to-default` | core | `.unwrap_or*`/`.map_or*` (also after `.ok()`), or a `match` with `Err(_) => <literal, constant or empty constructor>`, turning a fallible call into a default in production code; handle the error. Fallible calls: `std::fs`/`std::io`, `File::open`, `send`/`recv`/`write`/`flush`-style methods, this crate's functions returning `Result`, `str::parse` (without a turbofish only when the crate has no `parse()` of its own), `std::env::var`, `T::from_str`/`from_str_radix` and `serde_json`/`toml`/`serde_yaml` `from_*` |
 | `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`, or `.ok()` keeping an `Option`); log it, propagate it or justify it |
 | `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
 | `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |

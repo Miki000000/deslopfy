@@ -19,6 +19,16 @@ const DEFAULTING: [&str; 5] = [
     "map_or",
     "map_or_else",
 ];
+/// Functions of the std and of serde formats that only fail on bad input: `std::env::var`, the
+/// `from_str`-like constructors and `serde_json`/`toml`/`serde_yaml` deserializers.
+const PARSERS: [&[&str]; 4] = [
+    &["std", "env", "var"],
+    &["serde_json"],
+    &["toml"],
+    &["serde_yaml"],
+];
+/// Associated functions of `FromStr` and the integer types, whatever type they are called on.
+const FROM_STR: [&str; 2] = ["from_str", "from_str_radix"];
 /// Methods that reshape a `Result` and keep it one, so the call before them is still the source.
 const PASSTHROUGH: [&str; 6] = ["map", "map_err", "and_then", "inspect", "inspect_err", "ok"];
 /// Std-library prefixes whose functions all return `io::Result`.
@@ -75,6 +85,7 @@ pub fn check(
         dropped_results(cx, root, uses, facts);
         if !is_bench_or_build_script(path) {
             results_to_default(cx, root, uses, facts);
+            matched_defaults(cx, root, uses, facts);
             error_to_none(cx, root, uses, facts);
         }
     }
@@ -343,10 +354,10 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         if method.text() == "unwrap_or_else" && diverges(&call, uses, facts) {
             continue;
         }
-        let Some(source) = call
-            .receiver()
-            .and_then(|receiver| fallible_source(&receiver, uses, facts))
-        else {
+        let Some(source) = call.receiver().and_then(|receiver| {
+            fallible_source(&receiver, uses, facts)
+                .or_else(|| parser_source(&receiver, uses, facts))
+        }) else {
             continue;
         };
         if falls_back_to_input(&call, facts) {
@@ -368,6 +379,101 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         };
         cx.at(start(method.syntax()), DEFAULT_RULE, msg);
     }
+}
+
+/// `match r { Ok(v) => v, Err(_) => 0 }`: `unwrap_or` spelled as a `match` on a call that
+/// `.unwrap_or` would be reported on, or a `let` bound to one. An `Err` arm that
+/// is a trivial body (`Default::default()`, `{}`) is `swallowed-error`'s; one that binds the
+/// error, returns, panics or computes from arguments is a decision, not a made-up value.
+fn matched_defaults(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &CrateFacts) {
+    for matched in root.descendants().filter_map(ast::MatchExpr::cast) {
+        let arms: Vec<ast::MatchArm> = matched
+            .match_arm_list()
+            .into_iter()
+            .flat_map(|list| list.arms())
+            .collect();
+        let [first, second] = arms.as_slice() else {
+            continue;
+        };
+        let Some(fallback) = [first, second]
+            .into_iter()
+            .find(|arm| ignores_error(arm.pat().as_ref(), "Err"))
+            .and_then(ast::MatchArm::expr)
+        else {
+            continue;
+        };
+        let has_ok = [first, second]
+            .into_iter()
+            .any(|arm| ignores_error(arm.pat().as_ref(), "Ok"));
+        if !has_ok
+            || !is_made_up(&fallback)
+            || trivial(&fallback).is_some_and(|kind| ARM_BODIES.contains(&kind))
+            || cx.in_test(matched.syntax())
+        {
+            continue;
+        }
+        let scrutinee = matched.expr().map(|value| {
+            if let ast::Expr::PathExpr(path) = &value {
+                flow::let_init(path).unwrap_or(value)
+            } else {
+                value
+            }
+        });
+        let Some(source) = scrutinee.and_then(|value| {
+            fallible_source(&value, uses, facts).or_else(|| parser_source(&value, uses, facts))
+        }) else {
+            continue;
+        };
+        cx.at(
+            start(matched.syntax()),
+            DEFAULT_RULE,
+            format!("`{source}` is matched into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error and log or return the rest, or justify the fallback in a `lint-allow`"),
+        );
+    }
+}
+
+/// What an argument-free constructor is called; any other such call may diverge
+/// (`hint::unreachable_unchecked()`) instead of producing a value.
+const CONSTRUCTORS: [&str; 3] = ["new", "default", "empty"];
+
+/// A value invented on the spot: a literal, a constant or binding, an empty constructor
+/// (`Vec::new()`) or `vec![]`, possibly in a (safe) block of its own.
+fn is_made_up(expr: &ast::Expr) -> bool {
+    /// A `[]` token tree holds nothing but its two delimiters.
+    const DELIMITERS_ONLY: usize = 2;
+    if matches!(expr, ast::Expr::Literal(_) | ast::Expr::PathExpr(_)) {
+        return true;
+    }
+    if let ast::Expr::CallExpr(call) = expr {
+        return arg_count(call.arg_list()) == 0
+            && call
+                .expr()
+                .and_then(|callee| {
+                    let ast::Expr::PathExpr(path) = callee else {
+                        return None;
+                    };
+                    segments(&path.path()?)?.pop()
+                })
+                .is_some_and(|name| CONSTRUCTORS.contains(&name.as_str()));
+    }
+    if let ast::Expr::MacroExpr(mac) = expr {
+        return mac.macro_call().is_some_and(|call| {
+            call.path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|name| name.text() == "vec")
+                && call.token_tree().is_some_and(|tree| {
+                    tree.syntax().children_with_tokens().count() == DELIMITERS_ONLY
+                })
+        });
+    }
+    let ast::Expr::BlockExpr(block) = expr else {
+        return false;
+    };
+    block.unsafe_token().is_none()
+        && block.stmt_list().is_some_and(|list| {
+            list.statements().next().is_none()
+                && list.tail_expr().is_some_and(|tail| is_made_up(&tail))
+        })
 }
 
 /// `.ok()` that keeps the `Option`: the error becomes `None` and its cause is gone. When the
@@ -667,6 +773,36 @@ fn fallible_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Opt
         facts.function_returns.get(&(name.clone(), arity)) == Some(&true)
     };
     (io || file || crate_result).then_some(name)
+}
+
+/// The name of a parsing call a `Result` comes from: `str::parse` (without a turbofish, only
+/// when this crate has no `parse()` that returns something else), or one of [`PARSERS`] and [`FROM_STR`]. Kept apart from
+/// [`fallible_source`] because `.parse().ok()` is how an optional number is written.
+fn parser_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Option<String> {
+    let mut expr = peel(receiver.clone());
+    while let ast::Expr::MethodCallExpr(call) = &expr
+        && PASSTHROUGH.contains(&call.name_ref()?.text())
+    {
+        expr = peel(call.receiver()?);
+    }
+    if let ast::Expr::MethodCallExpr(call) = &expr {
+        let name = call.name_ref()?.text().to_owned();
+        let arity = arg_count(call.arg_list());
+        let crate_plain = facts.method_returns.get(&(name.clone(), arity)) == Some(&false);
+        let std_parse = call.generic_arg_list().is_some() || !crate_plain;
+        return (name == "parse" && arity == 0 && std_parse).then_some(name);
+    }
+    let ast::Expr::CallExpr(call) = &expr else {
+        return None;
+    };
+    let path = uses.resolve_expr_at(&call.expr()?, None)?;
+    let refs = full_refs(&path);
+    let name = (*refs.last()?).to_owned();
+    let parses = PARSERS.iter().any(|module| {
+        refs.starts_with(module) && (refs.len() == module.len() || name.starts_with("from_"))
+    });
+    let from_str = refs.len() > 1 && FROM_STR.contains(&name.as_str());
+    (parses || from_str).then_some(name)
 }
 
 fn full_refs(full: &[String]) -> Vec<&str> {
