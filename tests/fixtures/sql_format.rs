@@ -103,3 +103,34 @@ fn cleanup() {
 fn text(name: &str) -> String {
     format!("Delete playlist {name}?")
 }
+//@ file: src/trusted.rs
+fn flows(table: &str, id: u32) {
+    let wrapped = format!("SELECT a FROM {table} WHERE id = 1");
+    run(Sql(wrapped));
+    let mixed = format!("SELECT a FROM {table} WHERE id = 2"); //~ sql-format
+    run(Sql(mixed.clone()));
+    let leaked = format!("SELECT a FROM {table} WHERE id = 3"); //~ sql-format
+    log(&leaked);
+    run(Sql(leaked));
+    let unused = format!("SELECT a FROM {table} WHERE id = 4"); //~ sql-format
+}
+
+fn cols() -> String {
+    "a, b".to_string()
+}
+
+fn shown(row: &str) -> String {
+    format!("{row}.active = 1")
+}
+
+fn fetch() -> String {
+    std::env::var("COLS").unwrap_or_default()
+}
+
+fn own_builders(user: &str) {
+    let ok = format!("SELECT {} FROM t WHERE {}", cols(), shown("c"));
+    let macro_ok = format!("SELECT {} FROM t", columns!());
+    let fetched = format!("SELECT {} FROM t", fetch()); //~ sql-format
+    let arg = format!("SELECT a FROM t WHERE {}", shown(user)); //~ sql-format
+    let macro_var = format!("SELECT {} FROM t", columns!(user)); //~ sql-format
+}

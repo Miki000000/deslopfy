@@ -76,6 +76,9 @@ const STRING_CONVERSIONS: [&str; 3] = ["to_string", "into", "to_owned"];
 const LABEL_WORDS: [&str; 11] = [
     "name", "env", "var", "url", "path", "header", "prompt", "label", "group", "field", "param",
 ];
+/// Last words of a name that points at a file: it holds a location, not the secret.
+const LOCATION_WORDS: [&str; 3] = ["file", "path", "dir"];
+const PATH_TYPES: [&str; 2] = ["Path", "PathBuf"];
 const ENV_PROGRAM: &str = "env";
 
 pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
@@ -133,6 +136,7 @@ fn field_leaks(
         .any(|tok| MASKING_TYPES.contains(&tok.as_str()));
     !masked
         && !is_syn_token(&tokens)
+        && !names_a_location(name, &tokens)
         && !cannot_hold_credential(&tokens)
         && !hidden_from_debug(field)
         && names_secret(name, Holds::of(&tokens), extra_words)
@@ -253,8 +257,11 @@ fn sql_in_format(cx: &mut Findings<'_>, root: &SyntaxNode, trusted: &[String]) {
             continue;
         };
         if (is_sql(&literal) || is_sql_fragment(&literal))
-            && interpolates_value(&literal, &args, is_sql_text)
+            && interpolates_value(&literal, &args, &|value| {
+                is_sql_text(value) || is_own_text(value, root)
+            })
             && !in_trusted_wrapper(&mac, trusted)
+            && !only_trusted_uses(&mac, trusted)
             && !cx.in_test(mac.syntax())
         {
             cx.at(
@@ -290,7 +297,100 @@ fn format_parts(mac: &ast::MacroCall) -> Option<(String, Vec<ast::Expr>)> {
 
 /// `AssertSqlSafe(format!(..))`: the call marks its argument as safe on purpose.
 fn in_trusted_wrapper(mac: &ast::MacroCall, trusted: &[String]) -> bool {
-    let mut up = mac.syntax().ancestors().skip(2);
+    mac.syntax()
+        .parent()
+        .is_some_and(|expr| argument_of_trusted(&expr, trusted))
+}
+
+/// `let sql = format!(..)` whose every later use is an argument of a trusted wrapper.
+fn only_trusted_uses(mac: &ast::MacroCall, trusted: &[String]) -> bool {
+    let Some((ident, _)) = mac
+        .syntax()
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|n| named_value(&n))
+    else {
+        return false;
+    };
+    let name = ident.text().to_string();
+    let Some(scope) = mac
+        .syntax()
+        .ancestors()
+        .find(|n| n.kind() == SyntaxKind::FN)
+    else {
+        return false;
+    };
+    let after = mac.syntax().text_range().end();
+    let uses: Vec<SyntaxNode> = scope
+        .descendants()
+        .filter(|node| node.text_range().start() >= after)
+        .filter_map(ast::PathExpr::cast)
+        .filter(|path| path_name(path).as_deref() == Some(name.as_str()))
+        .map(|path| path.syntax().clone())
+        .collect();
+    !uses.is_empty() && uses.iter().all(|node| argument_of_trusted(node, trusted))
+}
+
+/// A call to a function of this file that only builds text, with arguments that are literals or
+/// constants, or a macro call that gets only literals: `columns()`, `shown("c")`.
+fn is_own_text(value: &ast::Expr, root: &SyntaxNode) -> bool {
+    if let ast::Expr::MacroExpr(mac) = value {
+        return mac
+            .macro_call()
+            .and_then(|call| call.token_tree())
+            .is_some_and(|tree| {
+                tree.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                    .all(|tok| tok.kind() != SyntaxKind::IDENT)
+            });
+    }
+    let ast::Expr::CallExpr(call) = value else {
+        return false;
+    };
+    let (Some(ast::Expr::PathExpr(callee)), Some(list)) = (call.expr(), call.arg_list()) else {
+        return false;
+    };
+    let Some(name) = path_name(&callee) else {
+        return false;
+    };
+    list.args().all(|arg| is_constant(&arg))
+        && root
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|func| func.name().is_some_and(|n| n.text() == name))
+            .any(|func| func.body().is_some_and(|body| builds_text(body.syntax())))
+}
+
+fn is_string_from(call: &ast::CallExpr) -> bool {
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    callee.path().and_then(|path| segments(&path)).is_some_and(
+        |segs| matches!(segs.as_slice(), [.., ty, from] if ty == "String" && from == "from"),
+    )
+}
+
+/// A body with no call that could fetch data: only text macros, conversions and `String::from`.
+fn builds_text(body: &SyntaxNode) -> bool {
+    body.descendants().all(|node| {
+        if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+            return call
+                .name_ref()
+                .is_some_and(|name| STRING_CONVERSIONS.contains(&name.text()));
+        }
+        if let Some(call) = ast::CallExpr::cast(node.clone()) {
+            return is_string_from(&call);
+        }
+        if let Some(mac) = ast::MacroCall::cast(node.clone()) {
+            return macro_name(&mac).is_some_and(|name| FORMAT_MACROS.contains(&name.as_str()));
+        }
+        node.kind() != SyntaxKind::FIELD_EXPR
+    })
+}
+
+fn argument_of_trusted(expr: &SyntaxNode, trusted: &[String]) -> bool {
+    let mut up = expr.ancestors().skip(1);
     let in_args = up
         .next()
         .is_some_and(|node| node.kind() == SyntaxKind::ARG_LIST);
@@ -338,7 +438,7 @@ fn shell_in_format(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let Some((literal, args)) = format_parts(&mac) else {
             continue;
         };
-        if interpolates_value(&literal, &args, is_constant) && runs_shell(&mac).is_some() {
+        if interpolates_value(&literal, &args, &is_constant) && runs_shell(&mac).is_some() {
             cx.at(
                 start(mac.syntax()),
                 SHELL_RULE,
@@ -527,10 +627,19 @@ fn names_itself(text: &str, name: &str) -> bool {
     };
     let one_word = text.chars().all(|ch| ch.is_ascii_lowercase());
     let key_path = text.contains(['.', '/'])
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '_' | '-'));
+        && text.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '/' | '_' | '-')
+        });
     one_word || key_path || squash(text) == squash(name)
+}
+
+/// A `PathBuf` field, or a name ending in `_file`, `_path` or `_dir`.
+fn names_a_location(name: &str, ty: &[String]) -> bool {
+    ty.iter().any(|tok| PATH_TYPES.contains(&tok.as_str()))
+        || name
+            .rsplit('_')
+            .next()
+            .is_some_and(|last| LOCATION_WORDS.contains(&last))
 }
 
 /// A last word that makes the name label something about a secret, not hold one: `cookie_name`.
@@ -655,7 +764,11 @@ fn inline_names(text: &str) -> Vec<String> {
     names
 }
 
-fn interpolates_value(text: &str, args: &[ast::Expr], harmless: fn(&ast::Expr) -> bool) -> bool {
+fn interpolates_value(
+    text: &str,
+    args: &[ast::Expr],
+    harmless: &dyn Fn(&ast::Expr) -> bool,
+) -> bool {
     let values: Vec<(Option<String>, ast::Expr)> = args.iter().map(argument_value).collect();
     let bound = |name: &str| values.iter().any(|(key, _)| key.as_deref() == Some(name));
     values.iter().any(|(_, value)| !harmless(value))

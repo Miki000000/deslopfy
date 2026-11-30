@@ -164,3 +164,12 @@ struct Plain {
     name: String,
     key: String,
 }
+//@ file: src/locations.rs
+#[derive(Debug)]
+struct Files {
+    db_password_file: Option<PathBuf>,
+    password_dir: String,
+    secret_path: String,
+    api_key: Box<Path>,
+    session_secret: String, //~ secret-in-debug
+}

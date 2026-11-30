@@ -33,6 +33,8 @@ const PASSWORD_PARAM: &str = "x9f2k1";
 const AUTH_TOKEN_PATH: &str = "auth/token";
 const PASSWORD_LABEL: &str = "pass-word";
 const SESSION_PASSWORD: &str = "x9f2k1"; //~ hardcoded-secret
+const AWS_SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"; //~ hardcoded-secret
+const AUTH_JWT_TOKEN: &str = "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4"; //~ hardcoded-secret
 const NAME: &str = "sk-live-9f8a7b";
 
 fn clean() -> Config {
