@@ -134,3 +134,45 @@ const LIMIT: u32 = 80;
 fn thresholds(limit: u32) -> u32 {
     limit.min(LIMIT)
 }
+
+//@ file: src/magic_named.rs
+use gauge::Size;
+
+enum Kind {
+    Wide,
+    Narrow,
+}
+
+struct Oid(u32);
+
+fn reasons(base: u32) -> u32 {
+    let reasoned = base * 10; // many rows may be deleted at once
+    let bare = base * 11; //~ magic-number
+    reasoned + bare
+}
+
+fn table(kind: Kind, code: u32) -> Oid {
+    match kind {
+        Kind::Wide => Oid(1016),
+        Kind::Narrow => Oid(1017),
+    }
+}
+
+fn computed(kind: Kind, code: u32) -> u32 {
+    match kind {
+        Kind::Wide => 1016,
+        Kind::Narrow => code * 33, //~ magic-number
+    }
+}
+
+fn fallback(code: u32) -> u32 {
+    match code {
+        7 => 700, //~ magic-number
+        other => 701, //~ magic-number
+    }
+}
+
+fn percent() {
+    let whole = Size::Percentage(100);
+    let other = Size::Ratio(100, 3); //~ magic-number, magic-number
+}
