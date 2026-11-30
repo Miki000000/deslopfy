@@ -11,6 +11,7 @@ use super::project::{CrateFacts, FileFacts};
 const RULE: &str = "duplicate-fn-body";
 /// Bodies shorter than this many tokens repeat by accident (getters, forwarding calls).
 const MIN_TOKENS: usize = 40;
+const GENERATED_HEADER_LINES: usize = 5;
 
 /// Where a function with a given normalized body was seen, for the facts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,6 +20,9 @@ pub struct Site {
     pub line: usize,
     pub name: String,
     pub in_trait_impl: bool,
+    /// The `#[cfg(..)]` of the function and of the items around it: two copies under different
+    /// cfgs are one function written twice for two builds, not a duplicate.
+    pub cfg: String,
 }
 
 /// The body of `function` with its parameters and locals renamed by order of appearance, or
@@ -66,6 +70,35 @@ fn fingerprint(function: &ast::Fn) -> Option<String> {
     Some(shown.join(" "))
 }
 
+fn cfg_of(function: &ast::Fn) -> String {
+    function
+        .syntax()
+        .ancestors()
+        .flat_map(|node| attrs::attrs_of(&node).collect::<Vec<_>>())
+        .map(|attr| attrs::tokens_of(&attr))
+        .filter(|tokens| tokens.iter().any(|tok| tok == "cfg"))
+        .map(|tokens| tokens.concat())
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// A committed output of a generator says so in its first lines; its copies are not the
+/// author's to merge.
+fn is_generated(root: &SyntaxNode) -> bool {
+    root.text()
+        .to_string()
+        .lines()
+        .take(GENERATED_HEADER_LINES)
+        .any(|line| {
+            let lower = line.to_lowercase();
+            lower.contains("@generated") || lower.contains("do not edit")
+        })
+}
+
+fn is_tests_path(path: &str) -> bool {
+    path.starts_with("tests/") || path.contains("/tests/")
+}
+
 fn in_trait_impl(function: &ast::Fn) -> bool {
     function
         .syntax()
@@ -82,6 +115,9 @@ fn line_of(text: &str, offset: usize) -> usize {
 
 /// Adds every function of the file to the crate's table of bodies.
 pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode) {
+    if is_tests_path(path) || is_generated(root) {
+        return;
+    }
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let (Some(key), Some(name)) = (fingerprint(&function), function.name()) else {
             continue;
@@ -92,12 +128,18 @@ pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode)
             line: line_of(text, offset),
             name: name.text().to_owned(),
             in_trait_impl: in_trait_impl(&function),
+            cfg: cfg_of(&function),
         });
     }
 }
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, path: &str, file: &FileFacts<'_>) {
-    let Some(facts) = file.facts else { return };
+    let Some(facts) = file
+        .facts
+        .filter(|_| !cx.is_test_file() && !is_generated(root))
+    else {
+        return;
+    };
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let Some(key) = fingerprint(&function) else {
             continue;
@@ -117,7 +159,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, path: &str, file: &FileFa
         ) else {
             continue;
         };
-        if std::ptr::eq(*first, *this) {
+        if std::ptr::eq(*first, *this) || first.cfg != this.cfg {
             continue;
         }
         let place = format!("{}:{}", first.path, first.line);
