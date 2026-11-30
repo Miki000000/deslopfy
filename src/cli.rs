@@ -275,7 +275,9 @@ fn diagnostics(
                     .map(|diag| (source.path.to_owned(), diag))
                     .collect()
             });
-        let broken = lint::first_syntax_error(source.text)
+        let broken = project
+            .parse_of(source.path)
+            .and_then(|parsed| lint::first_syntax_error(parsed, source.text))
             .map(|(line, error)| (source.path.to_owned(), line, error));
         (found, broken)
     };

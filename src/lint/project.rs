@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ra_ap_syntax::ast::{
     self, AstNode as _, HasGenericArgs as _, HasName as _, HasVisibility as _,
 };
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{Parse, SyntaxKind, SyntaxNode};
 
 use super::blocking::{self, Site};
 use super::paths::{Uses, segments};
@@ -23,7 +23,8 @@ pub struct SourceRef<'a> {
 }
 
 /// Which crate a file belongs to and its module path in it. `src/` is one crate (library and
-/// binaries together); each file of `tests/`, `benches/`, `examples/` and `build.rs` is its own.
+/// binaries together); all files of `tests/` are one crate, since they share helpers through
+/// `mod common;`; each file of `benches/`, `examples/` and `build.rs` is its own.
 /// shortcut: `#[path]` and `mod` declarations are not followed, a file is placed by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
@@ -34,23 +35,45 @@ pub struct Location {
 impl Location {
     /// `rel` is the file's path inside the package, with `/` separators.
     pub fn in_package(package: &str, rel: &str) -> Self {
-        rel.strip_prefix("src/").map_or_else(
-            || Self {
-                krate: format!("{package}:{rel}"),
-                module: vec!["crate".to_owned()],
-            },
-            |inside| Self {
+        if let Some(inside) = rel.strip_prefix("src/") {
+            return Self {
                 krate: package.to_owned(),
                 module: module_of(inside),
-            },
-        )
+            };
+        }
+        if let Some(inside) = rel.strip_prefix("tests/") {
+            let module = if inside.contains('/') {
+                module_of(inside)
+            } else {
+                vec!["crate".to_owned()]
+            };
+            return Self {
+                krate: format!("{package}:tests"),
+                module,
+            };
+        }
+        Self {
+            krate: format!("{package}:{rel}"),
+            module: vec!["crate".to_owned()],
+        }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct Project {
     crates: BTreeMap<String, CrateFacts>,
+    /// `src/a/tests` for a `#[cfg(test)] mod tests;` in `src/a.rs`: the file `<it>.rs` and
+    /// everything under `<it>/` is test code although no attribute in it says so.
+    test_modules: BTreeSet<String>,
+    /// Each file's parse by path, so the tree of a file is built once for the project, the
+    /// rules and the syntax-error warning.
+    parses: BTreeMap<String, Parse<ast::SourceFile>>,
 }
+
+const _: () = {
+    const fn shared_across_threads<T: Send + Sync>() {}
+    shared_across_threads::<Parse<ast::SourceFile>>();
+};
 
 /// A crate function as calls name it: a module path, or `Type::name` for anything defined in
 /// an `impl` or `trait`, however many files or modules that `impl` is split over.
@@ -489,26 +512,36 @@ impl FileOrigin {
 pub struct FileFacts<'p> {
     pub facts: Option<&'p CrateFacts>,
     pub origin: FileOrigin,
+    /// Whether the whole file is test code: under `tests/`, or declared by a test-only `mod x;`.
+    pub is_test_file: bool,
 }
 
 impl Project {
     /// Reads every file once, so rules that follow calls across files see the whole crate.
     pub fn build(files: &[SourceRef<'_>]) -> Self {
+        let mut project = Self::default();
         let parsed: Vec<(&SourceRef<'_>, SyntaxNode, Uses)> = files
             .iter()
             .map(|file| {
-                let root = super::parse(file.text);
+                let parse = super::parse_any_edition(file.text);
+                let root = parse.syntax_node();
+                project.parses.extend([(file.path.to_owned(), parse)]);
                 let uses = Uses::new(&root);
                 (file, root, uses)
             })
             .collect();
-        let mut project = Self::default();
         for (file, root, _) in &parsed {
+            project
+                .test_modules
+                .extend(test_module_bases(file.path, root));
+        }
+        for (file, root, _) in &parsed {
+            let test_file = project.is_test_file(file.path);
             let facts = project
                 .crates
                 .entry(file.location.krate.clone())
                 .or_default();
-            collect_items(facts, file, root);
+            collect_items(facts, file, root, test_file);
         }
         for (file, root, uses) in &parsed {
             if let Some(facts) = project.crates.get_mut(&file.location.krate) {
@@ -528,13 +561,63 @@ impl Project {
         project
     }
 
+    /// Whether the whole file is test code: under a `tests/` directory, or the file of a
+    /// `mod x;` that carries a test attribute in its parent.
+    pub fn is_test_file(&self, path: &str) -> bool {
+        let declared = |base: &str| self.test_modules.contains(base);
+        super::is_test_path(path)
+            || path.strip_suffix(".rs").is_some_and(declared)
+            || path
+                .match_indices('/')
+                .any(|(slash, _)| path.get(..slash).is_some_and(declared))
+    }
+
+    /// The parse made when the project was built, if `path` was part of it.
+    pub fn parse_of(&self, path: &str) -> Option<&Parse<ast::SourceFile>> {
+        self.parses.get(path)
+    }
+
     /// The facts of the crate a file belongs to, plus where in it the file sits.
-    pub fn file(&self, location: &Location) -> FileFacts<'_> {
+    pub fn file(&self, source: &SourceRef<'_>) -> FileFacts<'_> {
         FileFacts {
-            facts: self.crates.get(&location.krate),
-            origin: FileOrigin::new(location),
+            facts: self.crates.get(&source.location.krate),
+            origin: FileOrigin::new(source.location),
+            is_test_file: self.is_test_file(source.path),
         }
     }
+}
+
+/// The path (without `.rs`) of each file a body-less `#[cfg(test)] mod name;` of this file
+/// declares, with `<module dir>/name` as `src/a/name` for `src/a.rs` and `src/a/mod.rs`.
+/// shortcut: `lib.rs` and `main.rs` count as the module dir's root wherever they are.
+fn test_module_bases(path: &str, root: &SyntaxNode) -> Vec<String> {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let module_dir = match file {
+        "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
+        other => {
+            let stem = other.strip_suffix(".rs").unwrap_or(other);
+            if dir.is_empty() {
+                stem.to_owned()
+            } else {
+                format!("{dir}/{stem}")
+            }
+        }
+    };
+    root.children()
+        .filter_map(ast::Module::cast)
+        .filter(|module| module.item_list().is_none())
+        .filter(|module| {
+            super::attrs::attrs_of(module.syntax()).any(|attr| super::attrs::is_test_attr(&attr))
+        })
+        .filter_map(|module| Some(module.name()?.text().to_owned()))
+        .map(|name| {
+            if module_dir.is_empty() {
+                name
+            } else {
+                format!("{module_dir}/{name}")
+            }
+        })
+        .collect()
 }
 
 /// `ui/lists.rs` inside `src/` is `crate::ui::lists`; `main.rs`/`lib.rs` at the top and `mod.rs`
@@ -564,7 +647,7 @@ fn names_of<N: ast::HasName>(items: impl Iterator<Item = N>) -> impl Iterator<It
         .map(|name| name.text().to_owned())
 }
 
-fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
+fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode, test_file: bool) {
     facts
         .modules
         .extend(FileOrigin::new(file.location).module.into_iter().skip(1));
@@ -578,8 +661,8 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .types
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
-    record_visibility(facts, file, root);
-    if !super::is_test_path(file.path) {
+    record_visibility(facts, file, root, test_file);
+    if !test_file {
         super::dupes::record(facts, file.path, file.text, root);
     }
     for function in root.descendants().filter_map(ast::Fn::cast) {
@@ -668,8 +751,12 @@ fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
 }
 
 /// Which names production and test code mention, and which modules are `pub`.
-fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
-    let in_tests_dir = super::is_test_path(file.path);
+fn record_visibility(
+    facts: &mut CrateFacts,
+    file: &SourceRef<'_>,
+    root: &SyntaxNode,
+    in_tests_dir: bool,
+) {
     facts.has_lib |= file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs");
     for module in root.descendants().filter_map(ast::Module::cast) {
         let public = module
@@ -1126,7 +1213,7 @@ mod tests {
             rust_version: None,
         };
         let project = Project::build(&[source]);
-        let facts = project.file(&location).facts.expect("crate facts");
+        let facts = project.file(&source).facts.expect("crate facts");
         assert_eq!(
             facts.every_function_returns_result("a", 0),
             Some(true),
@@ -1172,7 +1259,7 @@ mod tests {
             rust_version: None,
         };
         let project = Project::build(&[source]);
-        let facts = project.file(&location).facts.expect("crate facts");
+        let facts = project.file(&source).facts.expect("crate facts");
         assert!(facts.macro_can_fail("fails"), "an assertion arm");
         assert!(facts.macro_can_fail("mixed"), "one failing arm is enough");
         assert!(!facts.macro_can_fail("quiet"), "no failure point");
@@ -1216,15 +1303,58 @@ mod tests {
     }
 
     #[test]
-    fn tests_benches_and_build_scripts_are_crates_of_their_own() {
+    fn integration_tests_are_one_crate_and_benches_and_build_scripts_are_their_own() {
         let first = Location::in_package("pkg", "tests/a.rs");
         let second = Location::in_package("pkg", "tests/b.rs");
-        assert_ne!(first.krate, second.krate, "one crate per integration test");
+        assert_eq!(first.krate, second.krate, "one crate for tests/");
+        assert_eq!(first.module, ["crate"], "a root file");
+        assert_eq!(
+            module("tests/common/mod.rs"),
+            ["crate", "common"],
+            "a helper module"
+        );
         assert_ne!(
             first.krate,
             Location::in_package("pkg", "src/lib.rs").krate,
             "not the library"
         );
-        assert_eq!(first.module, ["crate"], "a root file");
+        assert_ne!(
+            Location::in_package("pkg", "benches/a.rs").krate,
+            Location::in_package("pkg", "benches/b.rs").krate,
+            "one crate per bench"
+        );
+        assert_ne!(
+            Location::in_package("pkg", "build.rs").krate,
+            Location::in_package("pkg", "examples/a.rs").krate,
+            "build script and example apart"
+        );
+    }
+
+    #[test]
+    fn a_test_only_module_declaration_makes_its_files_test_code() {
+        let location = Location::in_package("pkg", "src/parser.rs");
+        let text = "#[cfg(test)]\nmod tests;\nmod util;\n#[cfg(test)]\nmod inline { }\n";
+        let source = SourceRef {
+            path: "src/parser.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        for test in [
+            "src/parser/tests.rs",
+            "src/parser/tests/mod.rs",
+            "src/parser/tests/deep/x.rs",
+        ] {
+            assert!(project.is_test_file(test), "{test}");
+        }
+        for production in [
+            "src/parser/util.rs",
+            "src/parser.rs",
+            "src/parser/tests_extra.rs",
+            "src/inline.rs",
+        ] {
+            assert!(!project.is_test_file(production), "{production}");
+        }
     }
 }

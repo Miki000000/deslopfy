@@ -1,11 +1,14 @@
 //! The engine: runs checks over a file, then turns `lint-allow` comments and the config into
 //! the findings that are finally reported.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::Once;
 
 use ra_ap_syntax::ast::{self, AstNode as _};
-use ra_ap_syntax::{Edition, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{Edition, Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
 use crate::check::{Check, MacroArms, SourceFile};
 use crate::config::Config;
@@ -115,7 +118,8 @@ pub fn parse(text: &str) -> SyntaxNode {
     parse_any_edition(text).syntax_node()
 }
 
-fn parse_any_edition(text: &str) -> ra_ap_syntax::Parse<ra_ap_syntax::SourceFile> {
+/// [`parse`] keeping the errors, so a file is parsed once for its tree and its warning.
+pub fn parse_any_edition(text: &str) -> Parse<ra_ap_syntax::SourceFile> {
     let current = ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024);
     if current.errors().is_empty() {
         return current;
@@ -128,11 +132,15 @@ fn parse_any_edition(text: &str) -> ra_ap_syntax::Parse<ra_ap_syntax::SourceFile
     }
 }
 
-/// The 1-based line and message of the first syntax error, if the file has any: the parser
-/// recovers and the rules still run, but on a tree that may have lost the code after it.
+/// The 1-based line and message of the first syntax error of `parsed`, which is the parse of
+/// `text`: the parser recovers and the rules still run, but on a tree that may have lost the
+/// code after it.
 #[must_use]
-pub fn first_syntax_error(text: &str) -> Option<(usize, String)> {
-    let error = parse_any_edition(text)
+pub fn first_syntax_error(
+    parsed: &Parse<ra_ap_syntax::SourceFile>,
+    text: &str,
+) -> Option<(usize, String)> {
+    let error = parsed
         .errors()
         .into_iter()
         .min_by_key(|error| error.range().start())?;
@@ -199,7 +207,7 @@ pub fn lint_file(
     rules: &Rules<'_>,
 ) -> Result<Vec<Diag>, Error> {
     let mut findings = Findings::new(file.text(), rules);
-    findings.test_file = is_test_path(file.path());
+    findings.test_file = file.file_facts().is_test_file;
     findings.collect_allows(file.tree());
     for check in checks {
         run_check(check.as_ref(), file, &mut findings)?;
@@ -235,6 +243,36 @@ pub fn lint_file(
     Ok(findings.finish())
 }
 
+thread_local! {
+    /// How many checks this thread is inside of; the panic hook is quiet only while it is above 0.
+    static CHECKS_RUNNING: Cell<usize> = const { Cell::new(0) };
+    /// Where the last panic of a check happened, for the message the payload cannot give.
+    static PANIC_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Installs once a hook that keeps a check's panic off stderr, since [`run_check`] turns it into
+/// an error. Files are linted on several threads and other code in the process may panic, so
+/// the hook decides per thread and passes everything else to the previous one.
+fn silence_check_panics() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic_info| {
+            if CHECKS_RUNNING.with(Cell::get) == 0 {
+                previous(panic_info);
+                return;
+            }
+            let at = panic_info
+                .location()
+                .map(|place| format!("{}:{}", place.file(), place.line()));
+            PANIC_AT.with(|slot| *slot.borrow_mut() = at);
+            if std::env::var_os("RUST_BACKTRACE").is_some() {
+                previous(panic_info);
+            }
+        }));
+    });
+}
+
 /// One check on one file; a panic becomes an error naming the check's rules and the file
 /// instead of ending the run with an unexplained exit code.
 fn run_check(
@@ -242,13 +280,19 @@ fn run_check(
     file: &SourceFile<'_>,
     findings: &mut Findings<'_>,
 ) -> Result<(), Error> {
+    silence_check_panics();
+    CHECKS_RUNNING.with(|running| running.set(running.get() + 1));
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         check.check(file, findings);
     }));
+    CHECKS_RUNNING.with(|running| running.set(running.get().saturating_sub(1)));
     ran.map_err(|panicked| {
         let names: Vec<&str> = check.rules().iter().map(|spec| spec.name).collect();
+        let at = PANIC_AT
+            .with(|slot| slot.borrow_mut().take())
+            .map_or_else(String::new, |place| format!(" (at {place})"));
         Error::Setup(format!(
-            "the check of rule(s) {} panicked on {}: {}; this is a bug in that check, not in the linted code",
+            "the check of rule(s) {} panicked on {}: {}{at}; this is a bug in that check, not in the linted code",
             names.join(", "),
             file.path(),
             panic_message(panicked.as_ref())
@@ -524,10 +568,11 @@ impl<'a> Findings<'a> {
         }
     }
 
-    /// The one line an allow covers: its own when trailing; otherwise the next non-blank line
-    /// for rules that report on comments, else the next line of code, skipping blank and
-    /// comment lines so an allow stacked over other comments still reaches the statement.
-    fn covered_line(&self, line: usize, rule: &str, trailing: bool) -> usize {
+    /// The lines an allow covers: its own when trailing; otherwise the next non-blank line for
+    /// rules that report on comments, else the next line of code, skipping blank and comment
+    /// lines so an allow stacked over other comments still reaches the statement. When that
+    /// line starts an attribute, down to the item's first line, since rules report on the name.
+    fn covered_lines(&self, line: usize, rule: &str, trailing: bool) -> RangeInclusive<usize> {
         let wants_comment = self
             .rules
             .find(rule)
@@ -537,11 +582,37 @@ impl<'a> Findings<'a> {
                 && (wants_comment || !text.starts_with("//") && !text.starts_with("/*"))
         };
         if trailing {
-            return line;
+            return line..=line;
         }
-        (line + 1..=self.line_starts.len())
+        let first = (line + 1..=self.line_starts.len())
             .find(|&next| below(self.line_text(next).trim()))
-            .unwrap_or(line)
+            .unwrap_or(line);
+        if wants_comment || !self.line_text(first).trim().starts_with("#[") {
+            return first..=first;
+        }
+        first..=self.item_line_after_attributes(first)
+    }
+
+    /// The first line at or after `from` that is not an attribute (however many lines it spans),
+    /// a comment or blank.
+    fn item_line_after_attributes(&self, from: usize) -> usize {
+        let mut open_brackets = 0_i32;
+        for next in from..=self.line_starts.len() {
+            let text = self.line_text(next).trim();
+            if open_brackets > 0 || text.starts_with("#[") {
+                open_brackets += text
+                    .chars()
+                    .map(|ch| match ch {
+                        '[' => 1,
+                        ']' => -1,
+                        _ => 0,
+                    })
+                    .sum::<i32>();
+            } else if !text.is_empty() && !text.starts_with("//") && !text.starts_with("/*") {
+                return next;
+            }
+        }
+        from
     }
 
     /// Findings of a rule the config turned off are dropped, and so are allows for it: an allow
@@ -550,13 +621,13 @@ impl<'a> Findings<'a> {
     pub(crate) fn finish(mut self) -> Vec<Diag> {
         let rules = self.rules;
         let on = |rule: &str| rules.is_enabled(rule) || rules.find(rule).is_none();
-        let allows: Vec<(usize, usize, &str)> = std::mem::take(&mut self.allows)
+        let allows: Vec<(usize, RangeInclusive<usize>, &str)> = std::mem::take(&mut self.allows)
             .into_iter()
             .filter(|(_, rule, _)| on(rule))
-            .map(|(line, rule, trailing)| (line, self.covered_line(line, rule, trailing), rule))
+            .map(|(line, rule, trailing)| (line, self.covered_lines(line, rule, trailing), rule))
             .collect();
-        let covers = |(_, target, rule): &(usize, usize, &str), diag: &Diag| {
-            diag.rule == *rule && diag.line == *target
+        let covers = |(_, target, rule): &(usize, RangeInclusive<usize>, &str), diag: &Diag| {
+            diag.rule == *rule && target.contains(&diag.line)
         };
         self.diags
             .retain(|diag| diag.rule == LINT_ALLOW || on(diag.rule));

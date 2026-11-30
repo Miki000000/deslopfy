@@ -55,14 +55,17 @@ pub struct SourceFile<'a> {
 
 impl<'a> SourceFile<'a> {
     pub(crate) fn new(source: &SourceRef<'a>, project: &'a Project, options: &'a Options) -> Self {
-        let tree = crate::lint::parse(source.text);
+        let tree = project.parse_of(source.path).map_or_else(
+            || crate::lint::parse(source.text),
+            ra_ap_syntax::Parse::syntax_node,
+        );
         let uses = Uses::new(&tree);
         Self {
             path: source.path,
             text: source.text,
             tree,
             uses,
-            facts: project.file(source.location),
+            facts: project.file(source),
             options,
             rust_version: source.rust_version,
             macro_arm: false,
@@ -80,6 +83,7 @@ impl<'a> SourceFile<'a> {
             facts: FileFacts {
                 facts: self.facts.facts,
                 origin: self.facts.origin.clone(),
+                is_test_file: self.facts.is_test_file,
             },
             options: self.options,
             rust_version: self.rust_version,

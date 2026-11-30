@@ -164,16 +164,49 @@ struct RawDropCallResult {
     channel_sends: bool,
 }
 
-/// Every option table that is not a built-in rule's must name a rule of a custom check, or a
-/// typo in a table name would silently configure nothing.
+/// Every option table that is not a built-in rule's must name a rule of a custom check, and
+/// hold only the keys that rule declares, with the types it declares, or a typo would silently
+/// configure nothing.
 fn check_custom_tables(options: &RawOptions, rules: &[RuleInfo]) -> Result<(), Error> {
-    for name in options.custom.keys() {
-        let custom_rule = rules
+    for (name, table) in &options.custom {
+        let Some(rule) = rules
             .iter()
-            .any(|rule| rule.name == name && !is_builtin(rule.name));
-        if !custom_rule {
+            .find(|rule| rule.name == name && !is_builtin(rule.name))
+        else {
             return Err(Error::Setup(format!(
                 "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why, generic-error-message, bool-literal-arg, sql-format and drop-call-result options, and any other table must name a rule of your own checks"
+            )));
+        };
+        check_custom_options(rule, table)?;
+    }
+    Ok(())
+}
+
+fn check_custom_options(rule: &RuleInfo, table: &toml::Table) -> Result<(), Error> {
+    let name = rule.name;
+    if rule.options.is_empty() {
+        return Err(Error::Setup(format!(
+            "{FILE_NAME}: [options.{name}] is not accepted; rule `{name}` declares no options, so remove the table or declare them with `RuleInfo::with_options`"
+        )));
+    }
+    let accepted: Vec<String> = rule
+        .options
+        .iter()
+        .map(|(key, kind)| format!("{key} ({})", kind.label()))
+        .collect();
+    for (key, value) in table {
+        let Some((_, kind)) = rule.options.iter().find(|(declared, _)| declared == key) else {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: unknown option `{key}` in [options.{name}]; rule `{name}` accepts: {}",
+                accepted.join(", ")
+            )));
+        };
+        if !kind.accepts(value) {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: option `{key}` of [options.{name}] must be {}, found {}; rule `{name}` accepts: {}",
+                kind.label(),
+                value.type_str(),
+                accepted.join(", ")
             )));
         }
     }
@@ -310,18 +343,53 @@ mod tests {
     use super::Config;
     use crate::error::Error;
     use crate::rules::RULES;
-    use crate::rules::{RuleInfo, Tier};
+    use crate::rules::{OptionKind, RuleInfo, Tier};
+
+    const SYSTEMS: [(&str, OptionKind); 2] = [
+        ("systems", OptionKind::Strings),
+        ("allowed-files", OptionKind::Integer),
+    ];
+
+    #[test]
+    fn a_custom_rule_option_must_be_declared_and_of_its_type() {
+        let mut rules = RULES.to_vec();
+        rules.push(
+            RuleInfo::new("unwrap-in-system", Tier::Default, "s", "w", "f").with_options(&SYSTEMS),
+        );
+        rules.push(RuleInfo::new("plain-rule", Tier::Default, "s", "w", "f"));
+        let message = |text: &str| Config::parse(text, &rules).expect_err(text).to_string();
+        let typo = message("[options.unwrap-in-system]\nalowed-files = 3\n");
+        assert!(
+            typo.contains("alowed-files")
+                && typo.contains("unwrap-in-system")
+                && typo.contains("allowed-files"),
+            "names the key, the rule and the accepted keys: {typo}"
+        );
+        let wrong = message("[options.unwrap-in-system]\nallowed-files = \"3\"\n");
+        assert!(
+            wrong.contains("an integer") && wrong.contains("string"),
+            "says expected and found: {wrong}"
+        );
+        let list = message("[options.unwrap-in-system]\nsystems = [1]\n");
+        assert!(list.contains("a list of strings"), "{list}");
+        let none = message("[options.plain-rule]\nx = 1\n");
+        assert!(none.contains("declares no options"), "{none}");
+        assert!(
+            Config::parse(
+                "[options.unwrap-in-system]\nsystems = [\"a\"]\nallowed-files = 3\n",
+                &rules
+            )
+            .is_ok(),
+            "declared keys of the right type pass"
+        );
+    }
 
     #[test]
     fn a_custom_rule_gets_its_options_table_and_an_unknown_table_is_an_error() {
         let mut rules = RULES.to_vec();
-        rules.push(RuleInfo::new(
-            "unwrap-in-system",
-            Tier::Default,
-            "s",
-            "w",
-            "f",
-        ));
+        rules.push(
+            RuleInfo::new("unwrap-in-system", Tier::Default, "s", "w", "f").with_options(&SYSTEMS),
+        );
         let config = Config::parse(
             "[options.unwrap-in-system]\nsystems = [\"physics\"]\n",
             &rules,

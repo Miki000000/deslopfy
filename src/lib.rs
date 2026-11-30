@@ -24,5 +24,5 @@ pub use check::{Check, MacroArms, SourceFile};
 pub use error::Error;
 pub use lint::{CrateFacts, Findings, Offset, Uses, attrs, builtin, flow};
 pub use ra_ap_syntax as syntax;
-pub use rules::{RuleInfo, Tier};
+pub use rules::{OptionKind, RuleInfo, Tier};
 pub use toml;

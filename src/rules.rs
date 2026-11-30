@@ -31,6 +31,46 @@ impl Tier {
     }
 }
 
+/// The type a custom rule's option takes in `[options.<rule>]`, so a typo or a number where a
+/// list belongs is an error instead of a rule that silently runs on its defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OptionKind {
+    /// `true` or `false`.
+    Bool,
+    /// A whole number.
+    Integer,
+    /// Text, such as a path or a name.
+    String,
+    /// An array of strings.
+    Strings,
+}
+
+impl OptionKind {
+    /// What the config error says was expected.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bool => "a bool",
+            Self::Integer => "an integer",
+            Self::String => "a string",
+            Self::Strings => "a list of strings",
+        }
+    }
+
+    /// Whether `value` has this kind.
+    pub(crate) fn accepts(self, value: &toml::Value) -> bool {
+        match self {
+            Self::Bool => value.is_bool(),
+            Self::Integer => value.is_integer(),
+            Self::String => value.is_str(),
+            Self::Strings => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(toml::Value::is_str)),
+        }
+    }
+}
+
 /// What the tool knows about one rule without running it; shared by built-in and custom rules
 /// so `rules`, `measure`, the config and `lint-allow` treat both the same.
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +89,9 @@ pub struct RuleInfo {
     /// True when findings land on a comment, because a `lint-allow` for such a rule has to sit
     /// above the comment instead of above the code below it.
     pub reports_on_comment: bool,
+    /// The keys `[options.<name>]` accepts and their types; a rule that declares none takes no
+    /// table.
+    pub options: &'static [(&'static str, OptionKind)],
 }
 
 impl RuleInfo {
@@ -68,6 +111,7 @@ impl RuleInfo {
             why,
             fix,
             reports_on_comment: false,
+            options: &[],
         }
     }
 
@@ -75,6 +119,13 @@ impl RuleInfo {
     #[must_use]
     pub const fn on_comment(mut self) -> Self {
         self.reports_on_comment = true;
+        self
+    }
+
+    /// Declares the options of `[options.<name>]`; see [`RuleInfo::options`].
+    #[must_use]
+    pub const fn with_options(mut self, options: &'static [(&'static str, OptionKind)]) -> Self {
+        self.options = options;
         self
     }
 

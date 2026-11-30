@@ -1,4 +1,4 @@
-//@ rules: lint-allow, todo-marker, blocking-in-async, comment-without-why
+//@ rules: lint-allow, todo-marker, blocking-in-async, comment-without-why, version-suffix-ident, blanket-expect
 //@ file: src/app.rs
 use std::process::Command;
 
@@ -92,3 +92,34 @@ async fn allowed() {
     // lint-allow(blocking-in-async): measured and accepted
     std::thread::sleep(d);
 }
+//@ file: src/attrs.rs
+fn parse() {}
+fn load() {}
+
+// lint-allow(version-suffix-ident): the name mirrors the wire format
+#[inline]
+fn parse_v2() {}
+
+// lint-allow(version-suffix-ident): the name mirrors the wire format
+#[cfg_attr(
+    feature = "x",
+    inline
+)]
+/// A doc between the attributes and the item.
+#[must_use]
+fn load_v2() {}
+
+// lint-allow(blanket-expect): legacy module kept as is
+#[allow(clippy::all)]
+fn legacy() {}
+
+// lint-allow(version-suffix-ident): reaches the item line only //~ lint-allow
+#[inline]
+fn plain() {
+    let speed = 0;
+    let speed_v2 = 1; //~ version-suffix-ident
+}
+
+// lint-allow(version-suffix-ident): nothing below needs it //~ lint-allow
+#[inline]
+fn quiet() {}

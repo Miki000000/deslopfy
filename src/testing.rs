@@ -38,6 +38,8 @@ struct Section {
     expected: Expected,
     /// Text a finding's message must contain, by the `(line, rule)` it was written for.
     needles: BTreeMap<(usize, String), String>,
+    /// The fixture file's line of each line of `text`, since header lines can sit anywhere.
+    origin: Vec<usize>,
 }
 
 struct Fixture {
@@ -46,6 +48,7 @@ struct Fixture {
     config: String,
     rust_version: Option<String>,
     sections: Vec<Section>,
+    problems: Vec<String>,
 }
 
 impl Section {
@@ -55,6 +58,7 @@ impl Section {
             text: String::new(),
             expected: Expected::new(),
             needles: BTreeMap::new(),
+            origin: Vec::new(),
         }
     }
 
@@ -75,6 +79,35 @@ impl Section {
             );
         }
     }
+
+    /// `name:fixture line (path:section line)`, so both the file to open and the line to look at
+    /// are on screen.
+    fn place(&self, name: &str, line: usize) -> String {
+        let fixture_line = line
+            .checked_sub(1)
+            .and_then(|index| self.origin.get(index))
+            .copied()
+            .unwrap_or(line);
+        format!("{name}:{fixture_line} ({}:{line})", self.path)
+    }
+}
+
+/// Directives a `//@` line may start with.
+const DIRECTIVES: [&str; 4] = ["rules", "rust-version", "config", "file"];
+
+fn is_unknown_directive(line: &str) -> bool {
+    line.strip_prefix("//@").is_some_and(|directive| {
+        let word = directive.split([':', ' ']).find(|part| !part.is_empty());
+        !word.is_some_and(|word| DIRECTIVES.contains(&word))
+    })
+}
+
+fn unknown_directive(name: &str, index: usize, line: &str) -> String {
+    format!(
+        "{name}:{}: unknown directive `{}`; use one of //@ rules:, //@ config:, //@ rust-version: or //@ file:",
+        index + 1,
+        line.trim_end()
+    )
 }
 
 fn parse_fixture(name: String, source: &str) -> Fixture {
@@ -84,8 +117,15 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
         config: String::new(),
         rust_version: None,
         sections: Vec::new(),
+        problems: Vec::new(),
     };
-    for raw in source.lines() {
+    for (index, raw) in source.lines().enumerate() {
+        if is_unknown_directive(raw) {
+            fixture
+                .problems
+                .push(unknown_directive(&fixture.name, index, raw));
+            continue;
+        }
         if let Some(rules) = raw.strip_prefix("//@ rules:") {
             fixture.rules = rules
                 .split(',')
@@ -115,6 +155,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
         let line = section.text.lines().count() + 1;
         let (code, marker) = raw.rsplit_once("//~").unwrap_or((raw, ""));
         section.expect(line, marker);
+        section.origin.push(index + 1);
         section.text.push_str(code.trim_end());
         section.text.push('\n');
     }
@@ -154,7 +195,7 @@ fn run_fixture(fixture: &Fixture, checks: &[Box<dyn Check>]) -> Vec<String> {
         Ok(config) => config,
         Err(error) => return vec![format!("{name}: {error}")],
     };
-    let mut problems = Vec::new();
+    let mut problems = fixture.problems.clone();
     for compared in &fixture.rules {
         match infos.iter().find(|spec| spec.name == compared) {
             Some(spec) => config.enable(spec.name),
@@ -225,16 +266,16 @@ fn compare_section(name: &str, section: &Section, diags: &[lint::Diag]) -> Vec<S
             .any(|diag| diag.msg.contains(needle.as_str()));
         if actual.contains(&(*line, rule.clone())) && !worded {
             problems.push(format!(
-                "{name} {}:{line}: {rule} found, but its message lacks `{needle}`",
-                section.path
+                "{}: {rule} found, but its message lacks `{needle}`",
+                section.place(name, *line)
             ));
         }
     }
     for (line, rule) in actual.difference(&section.expected) {
-        problems.push(format!("{name} {}:{line}: unexpected {rule}", section.path));
+        problems.push(format!("{}: unexpected {rule}", section.place(name, *line)));
     }
     for (line, rule) in section.expected.difference(&actual) {
-        problems.push(format!("{name} {}:{line}: missing {rule}", section.path));
+        problems.push(format!("{}: missing {rule}", section.place(name, *line)));
     }
     problems
 }
@@ -431,8 +472,43 @@ mod tests {
         assert!(
             problems
                 .iter()
-                .any(|problem| problem.contains("src/lib.rs:1: missing todo-marker")),
+                .any(|problem| problem.contains("(src/lib.rs:1): missing todo-marker")),
             "a wrong expectation without `//@ file:` is reported: {problems:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::{parse_fixture, run_fixture};
+
+    #[test]
+    fn a_problem_shows_the_fixture_line_and_the_section_line() {
+        let fixture = parse_fixture(
+            "nohdr.rs".to_owned(),
+            "//@ rules: todo-marker\n\npub fn a() {}\npub fn wrong() -> i32 { 1 } //~ todo-marker\n",
+        );
+        let problems = run_fixture(&fixture, &[crate::lint::builtin()]);
+        assert!(
+            problems.iter().any(
+                |problem| problem.starts_with("nohdr.rs:4 (src/lib.rs:2): missing todo-marker")
+            ),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_directive_is_a_problem_naming_it() {
+        let fixture = parse_fixture(
+            "typo.rs".to_owned(),
+            "//@ rules: todo-marker\n//@ confg: options.x = 1\npub fn a() {}\n",
+        );
+        let problems = run_fixture(&fixture, &[crate::lint::builtin()]);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.starts_with("typo.rs:2:") && problem.contains("//@ confg:")),
+            "{problems:?}"
         );
     }
 }
