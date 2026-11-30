@@ -171,7 +171,7 @@ pub struct CrateFacts {
     /// `E` equal to `Self` or to the written type of one of its parameters: the `Err` hands a
     /// value back instead of reporting a failure.
     hands_back: BTreeMap<(String, usize, bool), bool>,
-    /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
+    /// How many functions of each name read the clock (`Instant::now()`, other than to compare it), so a deadline taken
     /// from one is computed afresh on every call.
     pub(crate) clock_fns: BTreeMap<String, usize>,
     /// How many functions of the crate share each name, so a name that is not unique is never
@@ -1166,13 +1166,22 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
         body.syntax()
             .descendants()
             .filter_map(ast::NameRef::cast)
-            .any(|name| name.text() == "now")
+            .any(|name| name.text() == "now" && !only_compared(name.syntax()))
     });
     if reads_clock {
         *facts.clock_fns.entry(fn_name.clone()).or_default() += 1;
     }
     record_identity(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
+}
+
+/// Whether a `now()` call is an operand of a comparison: it checks a stored deadline, so the
+/// value the function returns is not taken from the clock.
+fn only_compared(name: &SyntaxNode) -> bool {
+    name.ancestors()
+        .find_map(ast::CallExpr::cast)
+        .and_then(|call| call.syntax().parent().and_then(ast::BinExpr::cast))
+        .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
 }
 
 /// Words that say a function turns a value into another form of itself, so a `fn load(p: String)

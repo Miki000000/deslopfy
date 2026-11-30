@@ -254,6 +254,18 @@ async fn timer_with_stream_beside_notification(mut rx: Receiver, handle: Handle)
     }
 }
 
+async fn deadline_from_crate_method(state: State, mut rx: Receiver) {
+    loop {
+        let stored_until = state.stored_until();
+        let restart_at = state.restart_at();
+        tokio::select! {
+            () = sleep_until(stored_until.unwrap_or_else(Instant::now)), if stored_until.is_some() => {}
+            () = sleep_until(restart_at.unwrap_or_else(Instant::now)), if restart_at.is_some() => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+        }
+    }
+}
+
 //@ file: src/clock.rs
 fn next_deadline() -> Instant {
     Instant::now() + DELAY
@@ -266,5 +278,16 @@ struct Pump {
 impl Pump {
     fn deadline(&self) -> Instant {
         self.until
+    }
+}
+
+impl State {
+    fn stored_until(&self) -> Option<Instant> {
+        let ends = self.left? + HOLD;
+        (self.shown != self.picked && ends > Instant::now()).then_some(ends)
+    }
+
+    fn restart_at(&self) -> Option<Instant> {
+        self.left.map(|_| Instant::now() + HOLD)
     }
 }
