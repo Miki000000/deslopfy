@@ -78,6 +78,7 @@ struct PlainComment {
     /// The kind of the first token after the comment that is not whitespace.
     next: Option<SyntaxKind>,
     text: String,
+    in_test: bool,
 }
 
 fn neighbour(
@@ -126,6 +127,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options:
         let raw = tok.text();
         let offset: usize = tok.text_range().start().into();
         let line = cx.line_of(offset);
+        let in_test = tok.parent().is_some_and(|parent| cx.in_test(&parent));
         if let Some(marker) = raw
             .split(|ch: char| !ch.is_alphanumeric())
             .find(|word| MARKERS.contains(word))
@@ -153,6 +155,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options:
                 prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
                 next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text,
+                in_test,
             });
         } else if raw.starts_with("/*") {
             let trailing = cx
@@ -168,13 +171,14 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options:
                 prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
                 next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text: block_text(raw),
+                in_test,
             });
         }
     }
     for ((_, inner), (parent, lines)) in docs {
         check_doc(cx, inner, &parent, &lines, file_stem);
     }
-    plain_groups(cx, plain, &options.extra_why_words);
+    plain_groups(cx, plain, options);
 }
 
 /// The prose of a `/* */` comment: delimiters and the leading `*` of each line removed.
@@ -366,7 +370,7 @@ const fn skipped_in_header(kind: SyntaxKind) -> bool {
     )
 }
 
-fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, extra_why: &[String]) {
+fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, options: &Options) {
     let mut groups: Vec<Vec<PlainComment>> = Vec::new();
     for comment in plain {
         match groups.last_mut() {
@@ -383,11 +387,22 @@ fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, extra_why: &[St
         }
     }
     for group in groups {
-        check_group(cx, &group, extra_why);
+        check_group(cx, &group, options);
     }
 }
 
-fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[String]) {
+fn code_beside(cx: &Findings<'_>, head: &PlainComment, tail: &PlainComment) -> String {
+    if head.trailing {
+        let line = cx.line_text(head.line);
+        line.split_once("//")
+            .map_or(line, |(code, _)| code)
+            .to_owned()
+    } else {
+        cx.line_text(tail.end + 1).to_owned()
+    }
+}
+
+fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], options: &Options) {
     let (Some(head), Some(tail)) = (group.first(), group.last()) else {
         return;
     };
@@ -409,14 +424,7 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     {
         return;
     }
-    let code = if head.trailing {
-        let line = cx.line_text(head.line);
-        line.split_once("//")
-            .map_or(line, |(code, _)| code)
-            .to_owned()
-    } else {
-        cx.line_text(tail.end + 1).to_owned()
-    };
+    let code = code_beside(cx, head, tail);
     let has_code = !code.trim().is_empty() && !code.trim_start().starts_with("//");
     let known: HashSet<String> = stems(
         &OPERATOR_WORDS
@@ -426,12 +434,16 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     .into_iter()
     .collect();
     if has_code && !prose_words(&body).is_empty() && all_covered(&body, &known) {
-        cx.diag(
-            head.line,
-            "redundant-comment",
-            format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
-        );
-    } else if !states_why(&body, extra_why) && !REASON_TAGS.iter().any(|tag| body.starts_with(tag))
+        let skipped = head.in_test && options.redundant_comment_skip_tests;
+        if !skipped && is_restatement(&body) {
+            cx.diag(
+                head.line,
+                "redundant-comment",
+                format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
+            );
+        }
+    } else if !states_why(&body, &options.extra_why_words)
+        && !REASON_TAGS.iter().any(|tag| body.starts_with(tag))
     {
         cx.diag(head.line, "comment-without-why", WHY_MSG.into());
     }
@@ -452,18 +464,38 @@ fn looks_like_code(body: &str) -> bool {
         return root.children().next().is_some();
     }
     // `.map(..)` alone does not parse, so a continued chain gets a receiver first.
-    let lead = if body.starts_with('.') { "_x\n" } else { "" };
     let accepted = if terminated {
         is_code_only
     } else {
         is_expression_code
     };
-    parses(&format!("fn _w() {{\n{lead}{body}\n}}"))
-        .and_then(|root| {
-            root.descendants()
-                .find(|node| node.kind() == SyntaxKind::STMT_LIST)
-        })
-        .is_some_and(|stmts| stmts.descendants().any(|node| accepted(node.kind())))
+    parses_as_statements(body, accepted)
+}
+
+/// A number alone is a label, and notation is not a sentence, so neither restates the code.
+fn is_restatement(body: &str) -> bool {
+    body.chars().any(char::is_alphabetic) && !is_notation(body)
+}
+
+/// Pseudo-code that [`looks_like_code`] spares because it could be prose (`r[p2] = p1`), yet
+/// is not a sentence either, so it restates nothing.
+fn is_notation(body: &str) -> bool {
+    let body = body.trim();
+    !looks_like_code(body) && parses_as_statements(body, is_code_only)
+}
+
+fn parses_as_statements(body: &str, accepted: fn(SyntaxKind) -> bool) -> bool {
+    let lead = if body.starts_with('.') { "_x\n" } else { "" };
+    let file = SourceFile::parse(
+        &format!("fn _w() {{\n{lead}{body}\n}}"),
+        Edition::Edition2024,
+    );
+    file.errors().is_empty()
+        && file
+            .syntax_node()
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::STMT_LIST)
+            .is_some_and(|stmts| stmts.descendants().any(|node| accepted(node.kind())))
 }
 
 /// `O(1)` and `O(n^2)` parse as a call to `O`.
