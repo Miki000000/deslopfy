@@ -59,3 +59,12 @@ async fn per_request(url: &str) {
     client.post(url).timeout(Duration::from_secs(5)).send().await;
     client.get(url).header("a", "b").timeout(Duration::from_secs(5)).send().await;
 }
+
+async fn chained(url: &str) {
+    let a = reqwest::Client::new()
+        .post(url)
+        .header("a", "b")
+        .timeout(Duration::from_secs(10));
+    let b = reqwest::Client::new().get(url).timeout(Duration::from_secs(5)).send().await;
+    let c = reqwest::Client::new().get(url).send().await; //~ http-no-timeout
+}

@@ -247,8 +247,11 @@ fn crate_fn_returns_result(closure: &ast::ClosureExpr, name: &ast::NameRef) -> b
     })
 }
 
-/// Whether the client bound by the `let` this constructor initializes only makes requests that set `.timeout(..)`.
+/// Whether the request chain starting at this constructor sets `.timeout(..)`, or the client bound by its `let` only makes requests that do.
 fn requests_all_timed(ctor: &ast::CallExpr) -> bool {
+    if request_has_timeout(ctor.syntax()) {
+        return true;
+    }
     let Some(binding) = ctor.syntax().ancestors().find_map(ast::LetStmt::cast) else {
         return false;
     };
