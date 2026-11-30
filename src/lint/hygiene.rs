@@ -402,7 +402,14 @@ pub fn attr_explained(attr: &ast::Attr) -> bool {
                 None
             }
         });
-    let trailing = syntax
+    attr_trailing_note(attr)
+        || above
+            .is_some_and(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
+}
+
+/// A `//` comment after the attribute on its line.
+pub fn attr_trailing_note(attr: &ast::Attr) -> bool {
+    attr.syntax()
         .last_token()
         .and_then(|last| last.next_token())
         .and_then(|next| {
@@ -413,11 +420,8 @@ pub fn attr_explained(attr: &ast::Attr) -> bool {
             } else {
                 None
             }
-        });
-    [above, trailing]
-        .into_iter()
-        .flatten()
-        .any(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
+        })
+        .is_some_and(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
 }
 
 /// Lints in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`), with whether

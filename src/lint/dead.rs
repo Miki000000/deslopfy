@@ -7,6 +7,7 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
 use super::attrs;
+use super::comments;
 use super::hygiene;
 use super::project::{CrateFacts, FileFacts};
 
@@ -171,23 +172,39 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
     if stated_or_conditional(attr, &tokens, &target, name.as_deref()) {
         return;
     }
-    let referenced = name.as_deref().is_some_and(|known| {
+    let Some((verdict, msg)) = verdict_of(condition, &target, name.as_deref(), lint, file) else {
+        return;
+    };
+    if excused_above(attr, &verdict) {
+        return;
+    }
+    cx.at(attr.syntax().text_range().start().into(), RULE, msg);
+}
+
+/// What this allow hides and the message for it, or nothing when it hides no dead code.
+fn verdict_of(
+    condition: Option<Vec<String>>,
+    target: &SyntaxNode,
+    name: Option<&str>,
+    lint: &str,
+    file: &FileFacts<'_>,
+) -> Option<(Verdict, String)> {
+    let referenced = name.is_some_and(|known| {
         file.facts
             .is_some_and(|facts| facts.prod_refs.contains(known) || facts.test_refs.contains(known))
     });
-    let msg = match condition {
+    match condition {
         Some(condition) if !is_platform_condition(&condition) && !is_always(&condition) => {
             let holds = condition.concat();
-            format!(
+            Some(Verdict::Dead.say(format!(
                 "this item is dead whenever `{holds}` holds and the allow hides it there; put `#[cfg({})]` on it",
                 negated(&condition)
-            )
+            )))
         }
-        Some(_) if referenced => return,
-        None if hides_members(&target, name.as_deref(), file) => return,
-        _ => classify(&target, name.as_deref(), lint, file),
-    };
-    cx.at(attr.syntax().text_range().start().into(), RULE, msg);
+        Some(_) if referenced => None,
+        None if hides_members(target, name, file) => None,
+        _ => Some(classify(target, name, lint, file)),
+    }
 }
 
 /// `const _`, or an item named `_`: kept for its side effects, never dead.
@@ -204,9 +221,77 @@ fn stated_or_conditional(
     name: Option<&str>,
 ) -> bool {
     tokens.iter().any(|tok| tok == "reason")
-        || hygiene::attr_explained(attr)
+        || hygiene::attr_trailing_note(attr)
         || under_other_cfg(target, Some(attr))
         || name.is_some_and(|known| used_under_cfg(target, known))
+}
+
+/// What is true of the silenced thing, which decides what a comment above the attribute can excuse.
+enum Verdict {
+    /// Used in production code: there is no warning for a reason to justify silencing.
+    Nothing,
+    /// Reached only by tests.
+    TestsOnly,
+    /// Never used, read or built.
+    Dead,
+    /// A use by name that types could not confirm: not proven to suppress nothing.
+    Unsure,
+}
+
+impl Verdict {
+    const fn say(self, msg: String) -> (Self, String) {
+        (self, msg)
+    }
+}
+
+const DEFERRAL_WORDS: [&str; 6] = ["later", "eventually", "someday", "soon", "todo", "fixme"];
+const DEFERRAL_PHRASES: [&str; 2] = ["for now", "por enquanto"];
+const PURPOSE_PHRASES: [&str; 5] = ["used to", "used for", "used by", "kept for", "needed for"];
+const TEST_WORDS: [&str; 3] = ["test", "tests", "testing"];
+
+/// The `//` comment lines directly above the attribute, joined.
+fn comment_above(attr: &ast::Attr) -> String {
+    let mut lines = Vec::new();
+    let mut tok = attr
+        .syntax()
+        .first_token()
+        .and_then(|first| first.prev_token());
+    while let Some(current) = tok {
+        let single_break =
+            current.kind() == SyntaxKind::WHITESPACE && current.text().matches('\n').count() <= 1;
+        let note = current.kind() == SyntaxKind::COMMENT && !super::is_allow(current.text());
+        if note {
+            let text = current.text().trim_start_matches(['/', '!', '*']);
+            lines.push(text.trim().to_owned());
+        }
+        tok = (single_break || note)
+            .then(|| current.prev_token())
+            .flatten();
+    }
+    lines.reverse();
+    lines.join(" ")
+}
+
+/// Whether the comment above the attribute is a reason that fits what is true of the thing.
+fn excused_above(attr: &ast::Attr, verdict: &Verdict) -> bool {
+    let text = comment_above(attr);
+    let words = comments::words(&text.to_lowercase());
+    let spaced = words.join(" ");
+    match verdict {
+        Verdict::Nothing => false,
+        Verdict::TestsOnly => words.iter().any(|word| TEST_WORDS.contains(&word.as_str())),
+        Verdict::Dead | Verdict::Unsure => {
+            let defers = words
+                .iter()
+                .any(|word| DEFERRAL_WORDS.contains(&word.as_str()))
+                || DEFERRAL_PHRASES
+                    .iter()
+                    .any(|phrase| spaced.contains(phrase));
+            let states = comments::states_why(&text, &[])
+                || PURPOSE_PHRASES.iter().any(|phrase| spaced.contains(phrase));
+            states && !defers
+        }
+    }
 }
 
 /// Whether the item, or an enclosing one, is built only in some configurations. `cfg(test)` is
@@ -219,7 +304,13 @@ fn under_other_cfg(node: &SyntaxNode, own: Option<&ast::Attr>) -> bool {
                 && tokens
                     .iter()
                     .find(|tok| !matches!(tok.as_str(), "#" | "!" | "["))
-                    .is_some_and(|head| matches!(head.as_str(), "cfg" | "cfg_attr"))
+                    .is_some_and(|head| {
+                        head == "cfg"
+                            || (head == "cfg_attr"
+                                && tokens
+                                    .iter()
+                                    .any(|tok| matches!(tok.as_str(), "allow" | "expect")))
+                    })
                 && !tokens.iter().any(|tok| tok == "test")
         })
     })
@@ -333,39 +424,55 @@ fn member_message(
     known: &str,
     lint: &str,
     facts: Option<&CrateFacts>,
-) -> Option<String> {
+) -> Option<(Verdict, String)> {
     if target.kind() == SyntaxKind::VARIANT
         && !facts.is_some_and(|known_facts| variant_built(target, known, known_facts))
     {
-        return Some(format!(
+        return Some(Verdict::Dead.say(format!(
             "variant `{known}` is never constructed and the allow hides that; construct it or delete it"
-        ));
+        )));
     }
     (target.kind() == SyntaxKind::RECORD_FIELD).then(|| field_message(known, lint, facts))
 }
 
 /// The message for an `allow` that stays on a dead or unused thing, by what is true of it: what
 /// the crate does with the item decides, not only whether it is `pub`.
-fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFacts<'_>) -> String {
+fn classify(
+    target: &SyntaxNode,
+    name: Option<&str>,
+    lint: &str,
+    file: &FileFacts<'_>,
+) -> (Verdict, String) {
     if target.kind() == SyntaxKind::EXTERN_CRATE && macros_used_bare(target, file.facts) {
-        return format!(
+        return Verdict::Nothing.say(format!(
             "the allow of `{lint}` suppresses nothing, because the macros of this `#[macro_use]` crate are called without a path; remove it"
-        );
+        ));
     }
     let Some(known) = name.filter(|_| lint == DEAD_CODE) else {
-        return format!(
+        return Verdict::Dead.say(format!(
             "this allow hides something unused, so it stays in the code unseen; remove the unused code instead of silencing `{lint}`"
-        );
+        ));
     };
     if compiled_twice(file) {
-        return format!(
+        return Verdict::Dead.say(format!(
             "dead item in the binary: this module is compiled twice (lib and bin), and the bin never uses `{known}`, so rustc warns there; make the bin use the lib's item instead of redeclaring the module"
-        );
+        ));
     }
     let facts = file.facts;
-    if let Some(msg) = member_message(target, known, lint, facts) {
-        return msg;
+    if let Some(found) = member_message(target, known, lint, facts) {
+        return found;
     }
+    classify_used(target, known, lint, file)
+}
+
+/// The verdict on an item that is a plain item, a variant or a field of a crate with facts.
+fn classify_used(
+    target: &SyntaxNode,
+    known: &str,
+    lint: &str,
+    file: &FileFacts<'_>,
+) -> (Verdict, String) {
+    let facts = file.facts;
     let is_method = target
         .ancestors()
         .skip(1)
@@ -377,37 +484,41 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
             .is_some_and(|known_facts| known_facts.fn_names.get(known).copied().unwrap_or(0) > 1);
     if named_in_production && (is_method || shares_name) {
         // Without types the use found by name may belong to std's `push` or to a same-named twin, so say neither.
-        return format!(
+        return Verdict::Unsure.say(format!(
             "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
-        );
+        ));
     }
     if named_in_production {
-        return format!(
+        return Verdict::Nothing.say(format!(
             "the allow of `{lint}` suppresses nothing, because `{known}` is used in production code; remove it"
-        );
+        ));
     }
     if reachable_from_outside(target, file) {
-        return format!(
+        return Verdict::Nothing.say(format!(
             "the allow of `{lint}` suppresses nothing, because `{known}` is `pub` and reachable from the crate root; remove it"
-        );
+        ));
     }
     if used_only_by_tests(known, facts) {
-        return format!(
+        return Verdict::TestsOnly.say(format!(
             "`{known}` is used only by tests; put `#[cfg(test)]` on the item instead of silencing `{lint}`"
-        );
+        ));
     }
-    format!("dead item: wire `{known}` up or delete it instead of silencing `{lint}`")
+    Verdict::Dead.say(format!(
+        "dead item: wire `{known}` up or delete it instead of silencing `{lint}`"
+    ))
 }
 
 /// For a field, what counts as use is a read: a struct literal that fills it and an assignment
 /// to it do not make rustc stop saying it is never read.
-fn field_message(name: &str, lint: &str, facts: Option<&CrateFacts>) -> String {
+fn field_message(name: &str, lint: &str, facts: Option<&CrateFacts>) -> (Verdict, String) {
     if facts.is_some_and(|known| known.field_reads.contains(name)) {
-        return format!(
+        return Verdict::Unsure.say(format!(
             "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
-        );
+        ));
     }
-    format!("field `{name}` is never read and the allow hides that; read it or delete it")
+    Verdict::Dead.say(format!(
+        "field `{name}` is never read and the allow hides that; read it or delete it"
+    ))
 }
 
 /// A `#[macro_use] extern crate` while some macro is called without a path and is neither

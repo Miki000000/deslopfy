@@ -1,6 +1,7 @@
 //@ rules: silenced-dead-code, lint-allow
 //@ file: src/lib.rs
 pub mod api;
+mod above;
 mod internal;
 mod underscored;
 
@@ -280,6 +281,96 @@ fn _documented() {} //~ silenced-dead-code: `_` prefix only to silence
 // lint-allow(silenced-dead-code): kept for a planned plugin hook
 /// Documented, with an allow above the doc.
 fn _allowed() {}
+
+//@ file: src/above.rs
+// Will be used later
+#[allow(dead_code)] //~ silenced-dead-code: dead item
+fn deferred_hook() {}
+
+// Parked for now, nothing calls it
+#[allow(dead_code)] //~ silenced-dead-code: dead item
+fn parked_hook() {}
+
+// TODO: connect this because the cache needs it
+#[allow(dead_code)] //~ silenced-dead-code: dead item
+fn todo_hook() {}
+
+// Read a length-encoded string.
+#[allow(dead_code)] //~ silenced-dead-code: used only by tests
+fn read_lenenc() {}
+
+#[cfg_attr(feature = "extra", derive(Clone))]
+enum Kind {
+    // Explicitly not supported: see the documentation
+    #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+    Numeric,
+    Text,
+}
+
+// used to send cancel requests
+#[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+fn built_kind() -> Kind {
+    Kind::Numeric
+}
+
+// Mirrors the wire format, so the parser can skip it.
+#[allow(dead_code)]
+fn documented_dead() {}
+
+struct Backend {
+    // process id of this backend
+    // used to send cancel requests
+    #[allow(dead_code)]
+    backend_pid: u32,
+    // secret key of this backend
+    // used to send cancel requests
+    #[allow(dead_code)]
+    cancel_key: u32,
+    // Unused: the store is read on threads of its own. Taken so every handle is built alike.
+    #[allow(dead_code)]
+    pool_handle: u8,
+}
+
+fn open_backend() -> Backend {
+    built_kind();
+    Backend {
+        backend_pid: 1,
+        cancel_key: 2,
+        pool_handle: 3,
+    }
+}
+
+struct Sized {
+    // used to size the buffers
+    #[allow(dead_code)]
+    shared_len: u8,
+    // Will be used later
+    #[allow(dead_code)] //~ silenced-dead-code: if field `shared_cap` is read
+    shared_cap: u8,
+}
+
+struct Peer {
+    shared_len: u8,
+    shared_cap: u8,
+}
+
+fn peek(peer: &Peer) -> u8 {
+    peer.shared_len + peer.shared_cap
+}
+
+// only the tests call it
+#[allow(dead_code)]
+fn read_number() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads() {
+        super::read_lenenc();
+        super::read_number();
+        super::open_backend();
+    }
+}
 
 //@ file: src/internal.rs
 #[allow(dead_code)] //~ silenced-dead-code: dead item
