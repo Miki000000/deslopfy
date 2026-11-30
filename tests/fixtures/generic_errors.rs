@@ -33,10 +33,15 @@ fn braces() {
     let d = fetch().context(""); //~ generic-error-message: would fit any failure
     let e = fetch().expect("   "); //~ generic-error-message
     let f: Result<(), String> = Err("".into()); //~ generic-error-message
+    let g = fetch().expect("missing value {}"); //~ generic-error-message: printed literally
 }
 
 //@ file: src/clean.rs
 fn formatted() -> Result<(), String> {
+    let g = Err(format!("git {} failed", args.join(" ")));
+    let h = format!("git {}: {msg}", cmd);
+    let i = Err(format!("`git {}` failed: {}", cmd, stderr));
+    let j: Result<(), String> = Err(args.join(" "));
     let a = fetch().with_context(|| format!("failed to read {path}"));
     let b = fetch().context(format!("failed to read {path}"));
     let c = Err(format!("failed {}", code));

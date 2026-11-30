@@ -941,6 +941,9 @@ struct ErrorString {
     offset: usize,
     text: String,
     formatted: bool,
+    /// The string is the message itself (or its format string), not an argument somewhere in
+    /// the arguments, like the `" "` of `args.join(" ")`.
+    direct: bool,
 }
 
 const FORMATTING_MACROS: [&str; 9] = [
@@ -954,6 +957,63 @@ const FORMATTING_MACROS: [&str; 9] = [
     "write",
     "writeln",
 ];
+
+/// A string in a macro that is not its first: `format!("{}", args.join(" "))` has one message
+/// and the rest are values.
+fn is_nested_macro_argument(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let Some(tree) = tok
+        .parent_ancestors()
+        .find_map(ast::MacroCall::cast)
+        .and_then(|mac| mac.token_tree())
+    else {
+        return false;
+    };
+    tree.syntax()
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+        .find(|candidate| candidate.kind() == ra_ap_syntax::SyntaxKind::STRING)
+        .is_some_and(|first| first.text_range() != tok.text_range())
+}
+
+/// A literal that is itself the argument, possibly through `.to_string()`/`.into()`; a literal
+/// deeper in a call (`args.join(" ")`) is a value, not the message. Tokens of a macro or an
+/// attribute are the message.
+fn is_direct(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let Some(literal) = tok
+        .parent()
+        .filter(|node| node.kind() == ra_ap_syntax::SyntaxKind::LITERAL)
+    else {
+        return true;
+    };
+    let mut current = literal;
+    while let Some(outer) = current
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .filter(|call| {
+            call.name_ref()
+                .is_some_and(|name| matches!(name.text(), "to_string" | "into" | "to_owned"))
+        })
+    {
+        current = outer.syntax().clone();
+    }
+    let Some(list) = current
+        .parent()
+        .filter(|parent| parent.kind() == ra_ap_syntax::SyntaxKind::ARG_LIST)
+    else {
+        return false;
+    };
+    list.parent().is_some_and(|callee| {
+        if let Some(call) = ast::MethodCallExpr::cast(callee.clone()) {
+            return call
+                .name_ref()
+                .is_some_and(|name| CONTEXT_METHODS.contains(&name.text()));
+        }
+        ast::CallExpr::cast(callee).is_some_and(|call| {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+                if path.path().and_then(|full| full.as_single_name_ref()).is_some_and(|name| name.text() == "Err"))
+        })
+    })
+}
 
 /// Whether the string is the format string of a macro, or of an `#[error(..)]`: only there
 /// does `{path}` become the value. In `.context(..)`, `.expect(..)` and `Err(..)` it is text.
@@ -986,10 +1046,12 @@ fn error_strings(root: &SyntaxNode) -> Vec<ErrorString> {
         node.descendants_with_tokens()
             .filter_map(ra_ap_syntax::SyntaxElement::into_token)
             .filter(|tok| tok.kind() == ra_ap_syntax::SyntaxKind::STRING)
+            .filter(|tok| !is_nested_macro_argument(tok))
             .map(|tok| ErrorString {
                 offset: start_of(&tok),
                 text: quoted(tok.text()),
                 formatted: is_formatted(&tok),
+                direct: is_direct(&tok),
             })
             .collect()
     };
@@ -1036,9 +1098,10 @@ pub fn generic_error_messages(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &
             continue;
         }
         let placeholder = placeholder_of(&message.text);
-        let generic = message.text.trim().is_empty() || is_generic_message(&message.text, extra);
+        let empty = message.direct && message.text.trim().is_empty();
+        let generic = empty || is_generic_message(&message.text, extra);
         let msg = match (placeholder, generic) {
-            (Some(held), _) if !message.formatted => format!(
+            (Some(held), _) if !message.formatted && message.direct => format!(
                 "`{held}` is printed literally: `.context`, `.expect` and `Err(..)` do not format; use `.with_context(|| format!(..))`, `unwrap_or_else(|e| panic!(..))` or `Err(format!(..))`"
             ),
             (None, true) => format!(
