@@ -106,18 +106,49 @@ fn bool_literal_args(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fact
             } else {
                 facts.bool_functions.get(&callee.name)
             };
-            if candidates.is_some_and(|set| set.contains(&(list.len(), index))) {
+            let params = facts
+                .bool_param_names
+                .get(&(callee.name.clone(), list.len(), index));
+            let setter = callee.is_method
+                && list.len() == 1
+                && params.is_some_and(|names| {
+                    !names.is_empty()
+                        && names
+                            .iter()
+                            .all(|param| is_flag_setter(&callee.name, param))
+                });
+            if candidates.is_some_and(|set| set.contains(&(list.len(), index))) && !setter {
+                let param = params
+                    .filter(|names| names.len() == 1)
+                    .and_then(|names| names.first());
+                let fix = param.map_or_else(
+                    || "replace the bool parameter with an enum whose two variants name the choices".to_owned(),
+                    |param| format!("replace the bool parameter `{param}` with an enum whose two variants name what `true` and `false` choose"),
+                );
                 cx.at(
                     start(literal.syntax()),
                     "bool-literal-arg",
-                    format!(
-                        "`{}({text})` hides what `{text}` means; replace the bool parameter with an enum such as `Direction::Forward`",
-                        callee.name
-                    ),
+                    format!("`{}({text})` hides what `{text}` means; {fix}", callee.name),
                 );
             }
         }
     }
+}
+
+/// Parameter names that say only "the flag this setter is named for".
+const FLAG_PARAMS: [&str; 7] = ["yes", "enabled", "enable", "on", "value", "flag", "set"];
+/// Prefixes that make a method a switch for the property it names.
+const SETTER_PREFIXES: [&str; 6] = ["set_", "with_", "enable_", "disable_", "show_", "hide_"];
+
+/// `.line_number(true)` on `fn line_number(&mut self, yes: bool)`: a one-bool setter whose name
+/// is the property, so the call already says what the bool turns on.
+fn is_flag_setter(method: &str, param: &str) -> bool {
+    FLAG_PARAMS.contains(&param)
+        || method == param
+        || method.ends_with(&format!("_{param}"))
+        || SETTER_PREFIXES
+            .iter()
+            .any(|prefix| method.starts_with(prefix))
 }
 
 struct Callee {

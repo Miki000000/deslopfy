@@ -133,10 +133,15 @@ pub struct CrateFacts {
     pub(crate) bool_methods: BTreeMap<String, BTreeSet<(usize, usize)>>,
     /// Same, keyed by the last path segment of free and associated functions.
     pub(crate) bool_functions: BTreeMap<String, BTreeSet<(usize, usize)>>,
+    /// The names given to each `bool` parameter, keyed by `(function, arity, index)`.
+    pub(crate) bool_param_names: BTreeMap<(String, usize, usize), BTreeSet<String>>,
     /// `(name, arity)` of every method / free or associated function of the crate, true when
     /// some definition of that name and arity declares a `Result` in its return type.
     pub(crate) method_returns: BTreeMap<(String, usize), bool>,
     pub(crate) function_returns: BTreeMap<(String, usize), bool>,
+    /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
+    /// from one is computed afresh on every call.
+    pub(crate) clock_fns: BTreeMap<String, usize>,
     /// How many functions of the crate share each name, so a name that is not unique is never
     /// trusted to mean one function.
     pub(crate) fn_names: BTreeMap<String, usize>,
@@ -175,6 +180,9 @@ pub struct CrateFacts {
     pub(crate) helper_fns: Vec<HelperFn>,
     /// `(owner, name)` of the helpers that can fail a test, directly or through another helper.
     pub(crate) failing_helpers: BTreeSet<(Option<String>, String)>,
+    /// Per helper name: how many helpers have it and how many of them can fail a test, so an
+    /// unqualified call is trusted when every function it may reach can fail.
+    pub(crate) helper_names: BTreeMap<String, (usize, usize)>,
     /// Names of functions whose first parameter has the same type as the `Ok` of their result,
     /// so falling back to the argument leaves it unchanged (`fn normalize(s: String) -> Result<String, _>`).
     pub(crate) identity_fns: BTreeSet<String>,
@@ -238,17 +246,59 @@ impl CrateFacts {
         }
     }
 
+    /// Whether a free or associated function of the crate named `name` with `arity` parameters
+    /// returns a `Result`: `Some(true)` when some definition of that name and arity declares
+    /// one, `Some(false)` when none does, `None` when the crate has no such function. A name is
+    /// all there is without types, so a same-named function of another crate can still differ.
+    #[must_use]
+    pub fn function_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.function_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
+    }
+
+    /// [`CrateFacts::function_returns_result`] for methods (`self` not counted in `arity`).
+    #[must_use]
+    pub fn method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.method_returns.get(&(name.to_owned(), arity)).copied()
+    }
+
+    /// How many functions and methods of the crate are called `name`: a call by a name that
+    /// several share cannot be trusted to mean one of them.
+    #[must_use]
+    pub fn functions_named(&self, name: &str) -> usize {
+        self.fn_names.get(name).copied().unwrap_or_default()
+    }
+
+    /// Whether a function of the crate called `name` is declared `-> !`, so a call to it ends
+    /// the program or the thread.
+    #[must_use]
+    pub fn diverges(&self, name: &str) -> bool {
+        self.diverging_fns.contains(name)
+    }
+
+    /// Whether every crate function called `name` reads the clock, so a value it returns is
+    /// new on each call; one that does not may hand back a stored deadline.
+    #[must_use]
+    pub fn reads_clock(&self, name: &str) -> bool {
+        self.clock_fns
+            .get(name)
+            .is_some_and(|count| self.fn_names.get(name) == Some(count))
+    }
+
     /// Whether calling `name`, qualified by a type or not, can fail a test. An unqualified or
-    /// method call is trusted only when one function of the crate has that name.
+    /// method call is trusted only when every helper of the crate with that name can fail:
+    /// `check` and `test_case` recur across a large crate, and any of them may be the one called.
     #[must_use]
     pub fn calls_failing_helper(&self, qualifier: Option<&str>, name: &str) -> bool {
-        let unique_name = || {
-            self.fn_names.get(name) == Some(&1)
-                && self.failing_helpers.iter().any(|(_, known)| known == name)
+        let every_one_fails = || {
+            self.helper_names
+                .get(name)
+                .is_some_and(|(helpers, failing)| helpers == failing)
         };
         qualifier
             .filter(|owner| self.types.contains(*owner))
-            .map_or_else(unique_name, |owner| {
+            .map_or_else(every_one_fails, |owner| {
                 self.failing_helpers
                     .contains(&(Some(owner.to_owned()), name.to_owned()))
             })
@@ -257,29 +307,42 @@ impl CrateFacts {
     /// Fixed point over the helper calls: a helper fails a test if its body can or if it calls
     /// one that can.
     fn close_over_helpers(&mut self) {
-        let mut failing: BTreeSet<(Option<String>, String)> = self
-            .helper_fns
-            .iter()
-            .filter(|helper| helper.fails)
-            .map(|helper| (helper.owner.clone(), helper.name.clone()))
-            .collect();
+        let mut fails: Vec<bool> = self.helper_fns.iter().map(|helper| helper.fails).collect();
         loop {
-            self.failing_helpers.clone_from(&failing);
-            let newly: Vec<(Option<String>, String)> = self
+            self.failing_helpers = self
                 .helper_fns
                 .iter()
-                .filter(|helper| !failing.contains(&(helper.owner.clone(), helper.name.clone())))
-                .filter(|helper| {
+                .zip(&fails)
+                .filter(|(_, failing)| **failing)
+                .map(|(helper, _)| (helper.owner.clone(), helper.name.clone()))
+                .collect();
+            self.helper_names.clear();
+            for (helper, failing) in self.helper_fns.iter().zip(&fails) {
+                let (helpers, failing_count) =
+                    self.helper_names.entry(helper.name.clone()).or_default();
+                *helpers += 1;
+                *failing_count += usize::from(*failing);
+            }
+            let newly: Vec<usize> = self
+                .helper_fns
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| fails.get(*index) == Some(&false))
+                .filter(|(_, helper)| {
                     helper.calls.iter().any(|(qualifier, name)| {
                         self.calls_failing_helper(qualifier.as_deref(), name)
                     })
                 })
-                .map(|helper| (helper.owner.clone(), helper.name.clone()))
+                .map(|(index, _)| index)
                 .collect();
             if newly.is_empty() {
                 return;
             }
-            failing.extend(newly);
+            for index in newly {
+                if let Some(failing) = fails.get_mut(index) {
+                    *failing = true;
+                }
+            }
         }
     }
 
@@ -754,15 +817,7 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
         .as_ref()
         .and_then(ast::ParamList::self_param)
         .is_some();
-    let target = if is_method {
-        &mut facts.bool_methods
-    } else {
-        &mut facts.bool_functions
-    };
-    target
-        .entry(fn_name.clone())
-        .or_default()
-        .extend(bool_positions(params.as_ref()));
+    record_bool_params(facts, &fn_name, is_method, params.as_ref());
     let arity = params.as_ref().map_or(0, |list| list.params().count());
     let returns_result = function
         .ret_type()
@@ -791,6 +846,15 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
             .extend([((owner, fn_name.clone()), wrapped)]);
     }
     record_divergence(facts, function, &fn_name);
+    let reads_clock = function.body().is_some_and(|body| {
+        body.syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .any(|name| name.text() == "now")
+    });
+    if reads_clock {
+        *facts.clock_fns.entry(fn_name.clone()).or_default() += 1;
+    }
     record_identity(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
 }
@@ -873,7 +937,34 @@ fn returns_owner(ty: &ast::Type, owner: &str) -> Option<bool> {
         .then_some(true)
 }
 
-fn bool_positions(params: Option<&ast::ParamList>) -> Vec<(usize, usize)> {
+fn record_bool_params(
+    facts: &mut CrateFacts,
+    fn_name: &str,
+    is_method: bool,
+    params: Option<&ast::ParamList>,
+) {
+    let positions = bool_positions(params);
+    for (arity, index, param) in &positions {
+        facts
+            .bool_param_names
+            .entry((fn_name.to_owned(), *arity, *index))
+            .or_default()
+            .extend(param.clone());
+    }
+    let target = if is_method {
+        &mut facts.bool_methods
+    } else {
+        &mut facts.bool_functions
+    };
+    target.entry(fn_name.to_owned()).or_default().extend(
+        positions
+            .into_iter()
+            .map(|(arity, index, _)| (arity, index)),
+    );
+}
+
+/// `(arity, index, name)` of each `bool` parameter; the name is `None` for a pattern.
+fn bool_positions(params: Option<&ast::ParamList>) -> Vec<(usize, usize, Option<String>)> {
     let list: Vec<ast::Param> = params
         .into_iter()
         .flat_map(ast::ParamList::params)
@@ -881,7 +972,14 @@ fn bool_positions(params: Option<&ast::ParamList>) -> Vec<(usize, usize)> {
     list.iter()
         .enumerate()
         .filter(|(_, param)| param.ty().is_some_and(|ty| ty.syntax().text() == "bool"))
-        .map(|(index, _)| (list.len(), index))
+        .map(|(index, param)| {
+            let name = if let Some(ast::Pat::IdentPat(ident)) = param.pat() {
+                ident.name().map(|name| name.text().to_owned())
+            } else {
+                None
+            };
+            (list.len(), index, name)
+        })
         .collect()
 }
 

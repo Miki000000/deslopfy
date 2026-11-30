@@ -13,9 +13,23 @@ struct App;
 
 impl App {
     fn cycle_kind(&mut self, forward: bool) {}
+    fn line_number(&mut self, yes: bool) -> &mut Self { self }
+    fn invert_match(&mut self, yes: bool) -> &mut Self { self }
+    fn set_wrap(&mut self, wrap: bool) {}
+    fn with_color(self, color: bool) -> Self { self }
+    fn case_insensitive(&mut self, insensitive: bool) {}
+    fn reverse(&mut self, all: bool) {}
+    fn move_cursor(&mut self, by: usize, wrap: bool) {}
 
     fn run(&mut self, file: File) {
-        self.cycle_kind(true); //~ bool-literal-arg
+        self.cycle_kind(true); //~ bool-literal-arg: `forward`
+        self.line_number(true);
+        self.invert_match(false);
+        self.set_wrap(true);
+        self.with_color(true);
+        self.case_insensitive(true);
+        self.reverse(true); //~ bool-literal-arg
+        self.move_cursor(1, true); //~ bool-literal-arg
         step(rows, false); //~ bool-literal-arg
         file.read(true);
         std::fs::OpenOptions::new().create(true);

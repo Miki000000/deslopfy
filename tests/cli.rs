@@ -36,6 +36,23 @@ mod tests {
             std::fs::write(file, text).expect("project file is writable");
         }
 
+        fn git(&self, args: &[&str]) {
+            let status = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&self.dir)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        }
+
         fn run(&self, args: &[&str]) -> Output {
             Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
                 .args(args)
@@ -44,19 +61,17 @@ mod tests {
                 .expect("cargo-deslopfy runs")
         }
 
-        /// Runs a built example binary, which is `cargo-deslopfy` plus one custom check.
+        /// Runs an example, which is `cargo-deslopfy` plus one custom check. `cargo test` builds
+        /// a `test = true` example only as a test harness, so `cargo run` builds the binary.
         fn run_example(&self, example: &str, args: &[&str]) -> Output {
-            let bin = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"));
-            Command::new(
-                bin.parent()
-                    .expect("the binary is in a directory")
-                    .join("examples")
-                    .join(example),
-            )
-            .args(args)
-            .current_dir(&self.dir)
-            .output()
-            .expect("the example runs")
+            Command::new(env!("CARGO"))
+                .args(["run", "--quiet", "--locked", "--manifest-path"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .args(["--example", example, "--"])
+                .args(args)
+                .current_dir(&self.dir)
+                .output()
+                .expect("the example runs")
         }
     }
 
@@ -514,6 +529,156 @@ mod tests {
     }
 
     #[test]
+    fn json_format_prints_one_document_with_each_finding() {
+        let project = Project::new("json", &[("src/lib.rs", SHORT_NAME)]);
+        let output = project.run(&["--format", "json"]);
+        assert_eq!(output.status.code(), Some(1), "findings still fail the run");
+        let document: serde_json::Value =
+            serde_json::from_str(&stdout(&output)).expect("stdout is one JSON document");
+        let at = |pointer: &str| document.pointer(pointer).cloned();
+        assert_eq!(
+            at("/findings/0/path"),
+            Some("src/lib.rs".into()),
+            "path: {document}"
+        );
+        assert_eq!(at("/findings/0/line"), Some(2.into()), "line: {document}");
+        assert_eq!(
+            at("/findings/0/rule"),
+            Some("todo-marker".into()),
+            "rule: {document}"
+        );
+        assert_eq!(at("/files"), Some(1.into()), "file count: {document}");
+    }
+
+    #[test]
+    fn an_unknown_format_is_a_usage_error() {
+        let project = Project::new("format_typo", &[("src/lib.rs", "")]);
+        let output = project.run(&["lint", "--format", "xml"]);
+        assert_eq!(output.status.code(), Some(2), "usage error");
+    }
+
+    /// A committed project with one finding-free file, and a `git` that runs in it.
+    fn committed(name: &str, config: &[&str]) -> Project {
+        let project = Project::new(name, &[("src/lib.rs", "pub fn first() {}\n")]);
+        project.git(&["init", "--quiet"]);
+        for setting in config {
+            project.git(&["config", setting, "true"]);
+        }
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "base"]);
+        project
+    }
+
+    #[test]
+    fn changed_since_sees_a_path_git_would_quote() {
+        let project = committed("accented", &[]);
+        project.write("src/ação/mod.rs", "// TODO: untracked\n");
+        project.git(&["add", "."]);
+        let output = project.run(&["--changed-since", "HEAD"]);
+        assert!(
+            stdout(&output).contains("src/ação/mod.rs:1:"),
+            "a non-ASCII path is matched: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn changed_since_sees_a_path_with_a_space() {
+        let project = committed("spaced", &[]);
+        project.write("src/sp ace.rs", "pub fn first() {}\n");
+        project.write("src/my dir/x.rs", "pub fn first() {}\n");
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "spaced"]);
+        project.write("src/sp ace.rs", "pub fn first() {}\n// TODO: new\n");
+        project.write("src/my dir/x.rs", "pub fn first() {}\n// TODO: new\n");
+        let output = project.run(&["--changed-since", "HEAD"]);
+        let printed = stdout(&output);
+        assert!(
+            printed.contains("src/sp ace.rs:2:") && printed.contains("src/my dir/x.rs:2:"),
+            "a changed file with a space in its path is matched: {printed}"
+        );
+    }
+
+    #[test]
+    fn changed_since_ignores_the_users_diff_prefix_settings() {
+        for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
+            let project = committed(&setting.replace('.', "_"), &[setting]);
+            project.write("src/lib.rs", "pub fn first() {}\n// TODO: new\n");
+            let output = project.run(&["--changed-since", "HEAD"]);
+            assert!(
+                stdout(&output).contains("src/lib.rs:2:"),
+                "{setting} does not hide a changed tracked file: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[test]
+    fn changed_since_reports_only_lines_the_change_touched() {
+        let project = Project::new(
+            "changed",
+            &[("src/lib.rs", "pub fn first() {\n    // TODO: old\n}\n")],
+        );
+        project.git(&["init", "--quiet"]);
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "base"]);
+        project.write(
+            "src/lib.rs",
+            "pub fn first() {\n    // TODO: old\n    // TODO: new\n}\n",
+        );
+        project.write("src/fresh.rs", "// TODO: untracked\n");
+        let output = project.run(&["--changed-since", "HEAD"]);
+        let printed = stdout(&output);
+        assert!(
+            printed.contains("src/lib.rs:3:") && !printed.contains("src/lib.rs:2:"),
+            "only the added line of a tracked file: {printed}"
+        );
+        assert!(
+            printed.contains("src/fresh.rs:1:"),
+            "an untracked file is new as a whole: {printed}"
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_syntax_error_is_named_on_stderr() {
+        let project = Project::new(
+            "broken",
+            &[("src/lib.rs", "pub fn first() {\n    let = ;\n}\n")],
+        );
+        let output = project.run(&[]);
+        assert!(
+            stderr(&output).contains("warning: src/lib.rs:2: syntax error"),
+            "the broken file and line are named: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn a_file_of_an_older_edition_gets_no_syntax_warning() {
+        let project = Project::new(
+            "older_edition",
+            &[("src/lib.rs", "mod gen {\n    pub fn first() {}\n}\n")],
+        );
+        let output = project.run(&[]);
+        assert!(
+            !stderr(&output).contains("syntax error"),
+            "`gen` is a name before edition 2024: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn a_file_that_parses_gets_no_syntax_warning() {
+        let project = Project::new("whole", &[("src/lib.rs", "pub fn first() {}\n")]);
+        let output = project.run(&[]);
+        assert!(
+            !stderr(&output).contains("syntax error"),
+            "no warning for a clean parse: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
     fn a_custom_finding_renders_what_why_fix_on_one_line() {
         let project = Project::new(
             "explained",
@@ -525,6 +690,42 @@ mod tests {
             stdout(&output).contains("src/lib.rs:2:5: [println-in-lib] `println!` in a library; a library that prints writes to the caller's stdout, which it cannot silence; return the text or log it so the caller decides\n"),
             "what; why; fix: {}",
             stdout(&output)
+        );
+    }
+
+    #[test]
+    fn a_custom_binary_runs_as_its_own_cargo_subcommand() {
+        let project = Project::new("gamelint", &[("src/lib.rs", "")]);
+        let built = project.run_example("custom_rule", &["rules"]);
+        assert_eq!(built.status.code(), Some(0), "the example builds and runs");
+        let example = Path::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
+            .parent()
+            .expect("the binary is in a directory")
+            .join("examples/custom_rule");
+        let renamed = project.dir.join("cargo-gamelint");
+        let copied = std::fs::copy(&example, &renamed).expect("the example binary is copied");
+        assert!(copied > 0, "the copy is not empty");
+        let as_cargo = |args: &[&str]| {
+            Command::new(&renamed)
+                .args(args)
+                .current_dir(&project.dir)
+                .output()
+                .expect("the renamed binary runs")
+        };
+        let listing = as_cargo(&["gamelint", "rules"]);
+        assert_eq!(listing.status.code(), Some(0), "{}", stderr(&listing));
+        assert!(
+            stdout(&listing).contains("println-in-lib"),
+            "cargo passes the subcommand name first: {}",
+            stdout(&listing)
+        );
+        let typo = as_cargo(&["gamelint", "lnt"]);
+        assert_eq!(typo.status.code(), Some(2), "a usage error");
+        assert!(
+            stderr(&typo).contains("cargo gamelint measure")
+                && !stderr(&typo).contains("cargo deslopfy"),
+            "the usage names the custom command: {}",
+            stderr(&typo)
         );
     }
 

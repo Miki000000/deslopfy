@@ -137,22 +137,50 @@ fn words(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Upper-case keywords in the minimal order of a statement, so prose such as `Select a track`
-/// or `Update available` is not SQL.
+/// Keywords in the minimal order of a statement. Upper case is SQL by convention; in any other
+/// case prose reads the same (`select a track from {source}`), so the text must also hold
+/// something only a statement has: a clause such as `where`, a `*` or an `=`.
 fn is_sql(text: &str) -> bool {
     let words = words(text);
-    let later = |first: &str, second: &str| {
-        words
-            .iter()
-            .position(|word| *word == first)
-            .is_some_and(|at| words.iter().skip(at + 1).any(|word| *word == second))
+    let lower: Vec<String> = words.iter().map(|word| word.to_ascii_lowercase()).collect();
+    let statement = |same: &dyn Fn(&str, &str) -> bool| {
+        let later = |first: &str, second: &str| {
+            words
+                .iter()
+                .position(|word| same(word, first))
+                .is_some_and(|at| words.iter().skip(at + 1).any(|word| same(word, second)))
+        };
+        let adjacent = |first: &str, second: &str| {
+            words
+                .windows(2)
+                .any(|pair| matches!(pair, [one, two] if same(one, first) && same(two, second)))
+        };
+        later("SELECT", "FROM")
+            || later("UPDATE", "SET")
+            || adjacent("INSERT", "INTO")
+            || adjacent("DELETE", "FROM")
     };
-    let adjacent = |first: &str, second: &str| words.windows(2).any(|pair| pair == [first, second]);
-    later("SELECT", "FROM")
-        || later("UPDATE", "SET")
-        || adjacent("INSERT", "INTO")
-        || adjacent("DELETE", "FROM")
+    if statement(&|word, keyword| word == keyword) {
+        return true;
+    }
+    let clause = lower
+        .iter()
+        .any(|word| SQL_CLAUSES.contains(&word.as_str()));
+    let operator = text.contains('*') || text.contains('=');
+    (clause || operator) && statement(&|word, keyword| word.eq_ignore_ascii_case(keyword))
 }
+
+/// Words that only a statement has, which confirm keywords not written in upper case.
+const SQL_CLAUSES: [&str; 8] = [
+    "where",
+    "values",
+    "join",
+    "limit",
+    "order",
+    "group",
+    "returning",
+    "having",
+];
 
 fn is_const_name(name: &str) -> bool {
     !name.is_empty()

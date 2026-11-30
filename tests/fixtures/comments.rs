@@ -29,12 +29,33 @@ fn work() {
     other();
     // yt-dlp exits 1 on the homepage URL, so its status is ignored
     run();
+    // o status é ignorado porque o yt-dlp sai com 1 na página inicial
+    run();
+    // der Status wird ignoriert, weil yt-dlp mit 1 endet
+    run();
+    // ignora o status do yt-dlp //~ comment-without-why
+    run();
     // let x = foo(1); //~ commented-out-code
     // bar(x);
     first();
     // done; //~ comment-without-why
     finish();
     // TODO: later, since upstream is broken //~ todo-marker
+}
+
+fn arithmetic(base: u32, mult: u32, hp: u32, total: u32, parts: u32) {
+    // multiply base by mult //~ redundant-comment
+    let damage = base * mult;
+    // add 10 to hp //~ redundant-comment
+    let healed = hp + 10;
+    // subtract the cost from total //~ redundant-comment
+    let left = total - cost;
+    // divide total by parts //~ redundant-comment
+    let share = total / parts;
+    // total modulo parts //~ redundant-comment
+    let rest = total % parts;
+    // the multiplier is capped, since the item stacks
+    let capped = base * mult;
 }
 
 fn trailing() {

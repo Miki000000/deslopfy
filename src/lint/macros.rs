@@ -8,22 +8,137 @@ pub struct Expansion {
     pub root: SyntaxNode,
     /// The outermost macro call in the linted file, so name resolution sees its scope.
     pub anchor: SyntaxNode,
+    offsets: OffsetMap,
+}
+
+/// From offsets in a rebuilt body to offsets in the linted file: a copied span maps into its
+/// source, anything the rebuild added maps to the macro itself.
+#[derive(Debug, Clone)]
+pub struct OffsetMap {
     spans: Vec<CopiedSpan>,
     origin: usize,
 }
 
+#[derive(Debug, Clone)]
 struct CopiedSpan {
     synthetic: usize,
     source: usize,
     len: usize,
 }
 
-impl Expansion {
+impl OffsetMap {
     pub fn map(&self, offset: usize) -> usize {
         self.spans
             .iter()
             .find(|span| (span.synthetic..span.synthetic + span.len).contains(&offset))
             .map_or(self.origin, |span| span.source + (offset - span.synthetic))
+    }
+}
+
+impl Expansion {
+    pub fn map(&self, offset: usize) -> usize {
+        self.offsets.map(offset)
+    }
+
+    pub fn offsets(&self) -> OffsetMap {
+        self.offsets.clone()
+    }
+}
+
+/// Each arm of a `macro_rules!` as an ordinary function body: `$name` becomes `name`, `$crate`
+/// becomes `crate` and a repetition `$( .. ),*` is written once, so the rules read the code the
+/// macro writes. An arm that does not parse that way (it builds a pattern, a type or half an
+/// expression) is left out.
+pub fn macro_arms(rules: &ast::MacroRules) -> Vec<Expansion> {
+    let Some(tree) = rules.token_tree() else {
+        return Vec::new();
+    };
+    tree.syntax()
+        .children()
+        .filter(|child| child.kind() == SyntaxKind::TOKEN_TREE)
+        .skip(1)
+        .step_by(2)
+        .filter_map(|transcriber| {
+            let mut out = Builder::new(tree.syntax(), rules.syntax().text_range().start().into());
+            out.text = format!("{}fn _macro_arm() {{\n", imports_in_scope(rules.syntax()));
+            let inner: Vec<SyntaxElement> = transcriber.children_with_tokens().collect();
+            let body = inner
+                .get(1..inner.len().saturating_sub(1))
+                .unwrap_or_default();
+            write_transcribed(body, &mut out);
+            out.finish(rules.syntax().clone())
+        })
+        .collect()
+}
+
+/// The `use` items of the macro's module and the modules around it, so names in the rebuilt
+/// body resolve as they do where the macro is expanded most of the time: next to it.
+fn imports_in_scope(node: &SyntaxNode) -> String {
+    node.ancestors()
+        .flat_map(|scope| {
+            scope
+                .children()
+                .filter(|child| child.kind() == SyntaxKind::USE)
+        })
+        .fold(String::new(), |mut text, import| {
+            text.push_str(&import.to_string());
+            text.push('\n');
+            text
+        })
+}
+
+/// Copies a transcriber's elements with the metavariable syntax taken out.
+fn write_transcribed(elements: &[SyntaxElement], out: &mut Builder) {
+    let mut index = 0;
+    while let Some(element) = elements.get(index) {
+        index += 1;
+        let is_dollar = element
+            .as_token()
+            .is_some_and(|tok| tok.kind() == SyntaxKind::DOLLAR);
+        if !is_dollar {
+            match element {
+                NodeOrToken::Node(nested) => {
+                    let parts: Vec<SyntaxElement> = nested.children_with_tokens().collect();
+                    write_transcribed(&parts, out);
+                }
+                NodeOrToken::Token(tok) => out.copy(tok.text_range()),
+            }
+            continue;
+        }
+        match elements.get(index) {
+            Some(NodeOrToken::Node(repeated)) => {
+                let parts: Vec<SyntaxElement> = repeated.children_with_tokens().collect();
+                let inner = parts
+                    .get(1..parts.len().saturating_sub(1))
+                    .unwrap_or_default();
+                write_transcribed(inner, out);
+                index += 1 + repetition_suffix(elements.get(index + 1..).unwrap_or_default());
+            }
+            Some(NodeOrToken::Token(name)) if name.kind() == SyntaxKind::CRATE_KW => {
+                out.lit("crate");
+                index += 1;
+            }
+            Some(NodeOrToken::Token(_)) | None => {}
+        }
+    }
+}
+
+/// How many tokens after `$( .. )` are its separator and `*`/`+`/`?`.
+fn repetition_suffix(after: &[SyntaxElement]) -> usize {
+    let is_op = |element: Option<&SyntaxElement>| {
+        element.is_some_and(|tok| {
+            matches!(
+                tok.kind(),
+                SyntaxKind::STAR | SyntaxKind::PLUS | SyntaxKind::QUESTION
+            )
+        })
+    };
+    if is_op(after.first()) {
+        1
+    } else if is_op(after.get(1)) {
+        2
+    } else {
+        0
     }
 }
 
@@ -61,7 +176,7 @@ pub fn expand(mac: &ast::MacroCall, anchor: Option<&SyntaxNode>) -> Body {
         }
     };
     let anchor = anchor.cloned().unwrap_or_else(|| mac.syntax().clone());
-    match (out.finish(fits, anchor), dsl) {
+    match (fits.then(|| out.finish(anchor)).flatten(), dsl) {
         (Some(expansion), _) => Body::Parsed(expansion),
         (None, Some(dsl)) => Body::Unanalyzable(dsl),
         (None, None) => Body::Opaque,
@@ -271,14 +386,16 @@ impl Builder {
         }
     }
 
-    fn finish(mut self, fits: bool, anchor: SyntaxNode) -> Option<Expansion> {
+    fn finish(mut self, anchor: SyntaxNode) -> Option<Expansion> {
         self.text.push_str("\n}\n");
         let file = ra_ap_syntax::SourceFile::parse(&self.text, ra_ap_syntax::Edition::Edition2024);
-        (fits && file.errors().is_empty()).then(|| Expansion {
+        file.errors().is_empty().then(|| Expansion {
             root: file.syntax_node(),
             anchor,
-            spans: self.spans,
-            origin: self.origin,
+            offsets: OffsetMap {
+                spans: self.spans,
+                origin: self.origin,
+            },
         })
     }
 }

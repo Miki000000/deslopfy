@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased
+
+### Changed (breaking)
+- Custom checks are held to their contract: reporting a rule that no check declares in `rules()`, a check that panics (now exit 2 naming its rules and the file, not exit 101), and a rule name that is empty, not kebab-case or `lint-allow` are errors.
+- `Options` is no longer `Eq` (it holds the TOML tables of custom rules).
+- `Check` requires `Sync`: files are linted on all cores, which roughly halves the run on a large crate. A rule without interior mutability needs no change.
+- `drop-call-result` reports `let _ = ..` and `let _x = ..` on `std::fs`/`std::io`/`tokio::fs` calls, `File::open` and the parsing calls of `result-to-default` (`let _ = fs::remove_file(..)`, until now only `fs::remove_file(..).ok();` was reported). Best-effort cleanup that may fail needs a `lint-allow` saying so, or a match on `NotFound`.
+- One table of fallible library calls (`std_failure`) is read by `drop-call-result`, `swallowed-error` and `result-to-default`, so the three agree on which calls return a `Result`; `swallowed-error` still accepts `.parse().ok()`/`env::var(..).ok()` keeping the `Option`.
+- A `lint-allow` reason needs two distinct words that are not the rule's name (`drop-call-result drop-call-result drop-call-result` is rejected).
+
+### Added
+- Custom rules: `Check::macro_arms` returning `MacroArms::Read` runs the check on each `macro_rules!` arm too (`SourceFile::is_macro_arm`); `CrateFacts::function_returns_result`, `method_returns_result`, `functions_named` and `diverges` are public; `[options.<custom-rule>]` tables reach the check through `Options::custom`, and `deslopfy::toml` is re-exported.
+- A custom binary named `cargo-<name>` runs as `cargo <name>`: the subcommand argument cargo passes is dropped, and usage and error messages name `cargo <name>` instead of `cargo deslopfy`.
+- The arms of a `macro_rules!` are linted: each is rebuilt as a function body (`$name` as `name`, `$crate` as `crate`, a repetition written once, the `use` items around the macro in scope) and read by the rules on errors and results, `sql-format`, `secret-in-debug`, the `select!` rules and the test rules; findings point into the macro. Arms that build a pattern or a type, and macros of test code, are skipped; naming, comment and dead-code rules do not run on them.
+- `--format json` prints one JSON document: `findings` (`path`, `line`, `column`, `rule`, `message`), `stale_baseline` and `files`.
+- `--changed-since <rev>` reports only findings on lines added or changed since a git revision (working tree included; untracked files count as new), so a pull request is held to the rules on its own lines.
+- `comment-without-why` knows the reason words of Portuguese and Spanish (`porque`, `pois`, `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`) without `extra-why-words`.
+- A file that parses only as edition 2021 (`mod gen;`) is read as 2021 instead of being reported as a syntax error.
+- A file the parser cannot read whole gets a warning on stderr naming its first syntax error; it is still linted as far as it parses.
+- `sql-format` reads keywords in any case (`format!("select * from users where name = '{}'", user)`); outside upper case the text must also hold a `where`, `values`, `join`, `limit`, `order`, `group`, `having`, `returning`, `*` or `=`, so UI text stays unreported.
+- `narrative-comment` reports `to fix the bug` anywhere in a comment and a comment that opens with an edit: `Added this`/`Added it`/`Added to fix`, `Changed from`/`Changed this`, `Updated to use`/`Updated this`, `Fixed the bug`/`Fixed a bug`, `Refactored`, `Moved from`/`Moved here` (not in docs).
+- `redundant-comment` reads `*`, `+`, `-`, `/` and `%` as words (`// multiply base by mult` over `base * mult`).
+- `tautological-assert` reports an `assert!`/`debug_assert!` whose condition is always true (`x || true`, `!(x && false)`, `assert!(true)`).
+- `result-to-default` reports parsing calls that fail on bad input: `str::parse` (`s.parse::<u16>().unwrap_or(8080)`; an inferred `parse()` only when the crate has no `parse()` of its own), `std::env::var`, `T::from_str`/`from_str_radix` and the `from_*` functions of `serde_json`, `toml` and `serde_yaml`. `.parse().ok()` that keeps the `Option` stays unreported.
+- `result-to-default` reports `match call { Ok(v) => v, Err(_) => 0 }` (also through a `let` bound to the call) when the `Err` arm is a literal, a constant or binding, an empty constructor (`new`, `default`, `empty`) or `vec![]`; `Err(_) => Default::default()` stays with `swallowed-error`, and an arm that binds the error, returns, panics or calls `unreachable_unchecked()` is not reported.
+
+### Fixed
+- The fixture harness dropped every line before the first `//@ file:`, so a fixture without that line tested nothing and passed; that code is now `src/lib.rs`.
+- An offset past the end of the file is reported on its last line instead of a line the file does not have.
+- `--changed-since` saw no change in a file whose path git quotes (`src/ação/mod.rs`, printed as `"src/a\303\247..."`), nor in any tracked file when `diff.noprefix` or `diff.mnemonicPrefix` is set: deslopfy now passes `core.quotePath=false` and its own `a/`/`b/` prefixes, decodes quoted paths, drops the TAB git puts after a path with a space (`src/sp ace.rs`), and reads untracked files NUL-separated.
+- The table of fallible library calls counts only free functions of `std::io`, `std::fs`, `tokio::fs` and `dunce`, without the handles (`stdin`, `stdout`, `stderr`, `sink`, `empty`, `repeat`, `dunce::simplified`): `let _ = io::stdin()`, `io::BufReader::new(f)`, `io::Error::other(..)`, `fs::OpenOptions::new()` and `fs::Permissions::from(..)` are not `Result`s.
+- `result-to-default` counts a negative literal (`Err(_) => -1`) as a made-up default.
+- `select-timer-reset` reports `sleep_until(deadline())` when every crate function of that name reads the clock (`now()`); a getter of a stored deadline stays unreported.
+- An always-true `assert!` (`x || true`) is reported once, by `tautological-assert`; `test-without-assertion` no longer reports the same test again.
+- `test-without-assertion` trusts a helper called by an unqualified name when every crate function of that name can fail (two `test_case`/`check` helpers in different files used to make every caller a finding), reads `should_panic` inside `cfg_attr`, counts `trybuild::TestCases`, does not count an assert in a loop over an empty literal (`for _ in vec![]`), and its message no longer claims a smoke test cannot fail.
+- `bool-literal-arg` skips one-`bool` setter methods named for their property (`.line_number(true)` on `fn line_number(&mut self, yes: bool)`), and its message names the parameter instead of always suggesting `Direction::Forward`.
+- `select-timer-reset` skips `sleep_until`/`timeout_at` on a deadline fixed before the loop; it still reports one computed from `now()` on each pass.
+- `result-to-default` and `drop-call-result` no longer trust a crate method named like a std one (`get`, `first`, `pop`, `find`, ..) when the receiver is not `self` or of a known crate type: `map.get(k).map(..).unwrap_or(0)` on a `HashMap` is an `Option`.
+- `narrative-comment` reads `previously` as history only when the comment opens with it or says `this/it/we previously`, not in `a value previously associated with the key`.
+- `deferral-phrase` in docs reports "not yet implemented" only when a sentence opens with it (optionally after `this is`/`it is currently`), not when a doc describes commands another system does not implement.
+- `cargo test` passes on a clean clone: the CLI tests build the `custom_rule` example with `cargo run` instead of expecting its binary in `target/`.
+- `rust-version` is 1.98, what the pinned `ra_ap_syntax` needs; `rust-toolchain.toml` pins it and the pre-commit hook no longer needs a nix shell at a fixed path (`DESLOPFY_DEVSHELL` still selects one).
+
 ## 0.3.0
 
 ### Changed (breaking)

@@ -235,16 +235,16 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "result-to-default",
         Tier::Core,
-        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) turning a fallible call into a default in production code; handle the error",
+        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) or a `match` with an `Err(_)` default turning a fallible call into a default in production code; handle the error",
         "turning a failure into a default makes it look like a valid value",
         "handle the error",
     ),
     rule(
         "test-without-assertion",
         Tier::Core,
-        "a test with no point where it can fail; assert something or delete it",
-        "a test that cannot fail proves nothing",
-        "assert something or delete it",
+        "a test that checks nothing and fails only if the code panics; assert on the result, or mark a smoke test in a `lint-allow`",
+        "a test that only fails on a panic lets wrong results pass",
+        "assert on the result, or mark a smoke test in a `lint-allow`",
     ),
     rule(
         "deferral-phrase",
@@ -257,7 +257,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "narrative-comment",
         Tier::Default,
-        "a comment narrating an edit (\"now uses\", \"previously\"); delete it, git has the history",
+        "a comment narrating an edit (\"now uses\", \"previously\", \"Changed from\"); delete it, git has the history",
         "a comment that narrates an edit is history the code does not need",
         "delete it, git has the history",
     )
@@ -300,7 +300,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "tautological-assert",
         Tier::Core,
-        "an assert comparing a value with itself; compare with an independently known value",
+        "an assert comparing a value with itself, or whose condition is always true (`|| true`); compare with an independently known value",
         "an assert comparing a value with itself always passes",
         "compare with an independently known value",
     ),

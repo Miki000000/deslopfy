@@ -48,6 +48,13 @@ fn tautologies() {
     assert_eq!(2 + 2, 4, "sum"); //~ tautological-assert
     assert!(width == width, "same"); //~ tautological-assert
     assert!(a.b != a.b, "differ"); //~ tautological-assert
+    assert!(total_damage(2, 3) > 0 || true); //~ tautological-assert
+    assert!((x > 0) || (true), "paren"); //~ tautological-assert
+    debug_assert!(!(ready() && false), "never"); //~ tautological-assert
+    assert!(true); //~ tautological-assert
+    assert!(total_damage(2, 3) > 0 && true, "real");
+    assert!(ready() || other(), "real");
+    assert!(false || ready(), "real");
 }
 
 #[test]

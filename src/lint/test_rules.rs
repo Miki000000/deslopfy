@@ -1,7 +1,7 @@
 //! Rules about tests that cannot fail: early returns, tautologies, fallbacks that hide the
 //! failure, assertions nobody waits for, and test code leaking into production.
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasLoopBody as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
@@ -124,6 +124,10 @@ fn is_ok_literal(expr: &ast::Expr) -> bool {
 }
 
 fn failure_point(node: &SyntaxNode) -> bool {
+    if ast::CallExpr::cast(node.clone()).is_some_and(|call| is_trybuild(&call)) {
+        return true;
+    }
+    // an always-true assert still counts, because `tautological-assert` reports it on its line
     if is_assertion(node) {
         return true;
     }
@@ -156,11 +160,56 @@ pub fn can_fail(body: &ast::BlockExpr, returns_result: bool) -> bool {
     has_failure_point(body) || returns_result && result_leaves_without_ok(body)
 }
 
-/// An assertion, `unwrap`, `expect` or panic that runs in the body itself, not in a spawned task.
+/// An assertion, `unwrap`, `expect` or panic that runs in the body itself, not in a spawned task
+/// or a loop over nothing.
 pub fn has_failure_point(body: &ast::BlockExpr) -> bool {
     body.syntax()
         .descendants()
-        .any(|node| failure_point(&node) && !is_spawned(&node))
+        .any(|node| failure_point(&node) && !is_spawned(&node) && !in_empty_loop(&node))
+}
+
+/// Inside `for _ in vec![]`, `[]`, `Vec::new()` or `iter::empty()`: the body never runs.
+fn in_empty_loop(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .filter_map(ast::ForExpr::cast)
+        .filter(|each| {
+            each.loop_body()
+                .is_some_and(|body| body.syntax().text_range().contains_range(node.text_range()))
+        })
+        .filter_map(|each| each.iterable())
+        .any(|iterable| is_empty_collection(&peel(iterable)))
+}
+
+fn is_empty_collection(expr: &ast::Expr) -> bool {
+    const EMPTY_CALLS: [&str; 5] = [
+        "Vec::new",
+        "iter::empty",
+        "std::iter::empty",
+        "VecDeque::new",
+        "HashMap::new",
+    ];
+    if let ast::Expr::ArrayExpr(array) = expr {
+        return array.exprs().next().is_none() && array.semicolon_token().is_none();
+    }
+    if let ast::Expr::CallExpr(call) = expr {
+        return call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_none())
+            && call
+                .expr()
+                .is_some_and(|callee| EMPTY_CALLS.contains(&squash(callee.syntax()).as_str()));
+    }
+    let ast::Expr::MacroExpr(mac) = expr else {
+        return false;
+    };
+    mac.macro_call().is_some_and(|call| {
+        macro_name(&call).is_some_and(|name| name == "vec")
+            && call.token_tree().is_some_and(|tree| {
+                tree.syntax()
+                    .children_with_tokens()
+                    .all(|part| part.kind().is_punct() || part.kind() == SyntaxKind::WHITESPACE)
+            })
+    })
 }
 
 fn is_loop(node: &SyntaxNode) -> bool {
@@ -289,6 +338,79 @@ fn comparison(mac: &ast::MacroCall) -> Option<(ast::Expr, ast::Expr)> {
     }
 }
 
+/// An `assert!` whose condition is `true` whatever its operands are: `x || true`, `!(x && false)`.
+fn always_holds(mac: &ast::MacroCall) -> bool {
+    let named_assert =
+        macro_name(mac).is_some_and(|name| name.trim_start_matches("debug_") == "assert");
+    if !named_assert {
+        return false;
+    }
+    let Body::Parsed(expansion) = macros::expand(mac, None) else {
+        return false;
+    };
+    expansion
+        .root
+        .descendants()
+        .find_map(ast::ArrayExpr::cast)
+        .and_then(|args| args.exprs().next())
+        .is_some_and(|condition| fixed_truth(&condition) == Some(true))
+}
+
+/// The value of a boolean expression that its literals decide alone, as `||` and `&&`
+/// short-circuit: `x || true` is `true` and `x && false` is `false`, whatever `x` is.
+fn fixed_truth(expr: &ast::Expr) -> Option<bool> {
+    if let ast::Expr::Literal(literal) = expr {
+        return match literal.kind() {
+            ast::LiteralKind::Bool(value) => Some(value),
+            ast::LiteralKind::String(_)
+            | ast::LiteralKind::ByteString(_)
+            | ast::LiteralKind::CString(_)
+            | ast::LiteralKind::IntNumber(_)
+            | ast::LiteralKind::FloatNumber(_)
+            | ast::LiteralKind::Char(_)
+            | ast::LiteralKind::Byte(_) => None,
+        };
+    }
+    if let ast::Expr::ParenExpr(paren) = expr {
+        return fixed_truth(&paren.expr()?);
+    }
+    if let ast::Expr::PrefixExpr(prefix) = expr {
+        return (prefix.op_kind() == Some(ast::UnaryOp::Not))
+            .then(|| fixed_truth(&prefix.expr()?).map(|value| !value))
+            .flatten();
+    }
+    let ast::Expr::BinExpr(joined) = expr else {
+        return None;
+    };
+    let (left, right) = (
+        joined.lhs().and_then(|side| fixed_truth(&side)),
+        joined.rhs().and_then(|side| fixed_truth(&side)),
+    );
+    match joined.op_kind()? {
+        ast::BinaryOp::LogicOp(ast::LogicOp::Or) => match (left, right) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        ast::BinaryOp::LogicOp(ast::LogicOp::And) => match (left, right) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        ast::BinaryOp::ArithOp(_) | ast::BinaryOp::CmpOp(_) | ast::BinaryOp::Assignment { .. } => {
+            None
+        }
+    }
+}
+
+/// `trybuild::TestCases::new()`: its cases panic on drop when a compile result differs.
+fn is_trybuild(call: &ast::CallExpr) -> bool {
+    call.expr().is_some_and(|callee| {
+        let text = callee.syntax().text().to_string();
+        text.starts_with("trybuild::") || text == "TestCases::new"
+    })
+}
+
 /// Literals joined by arithmetic: a value fixed at compile time.
 fn constant(expr: &ast::Expr) -> bool {
     if matches!(expr, ast::Expr::Literal(_)) {
@@ -324,6 +446,14 @@ fn place(expr: &ast::Expr) -> bool {
 }
 
 fn tautology(cx: &mut Findings<'_>, mac: &ast::MacroCall) {
+    if always_holds(mac) {
+        cx.at(
+            start(mac.syntax()),
+            "tautological-assert",
+            "this condition is always true (`|| true`, `&& false` under `!`), so the assertion cannot fail; drop the constant so the real check decides".into(),
+        );
+        return;
+    }
     let Some((left, right)) = comparison(mac) else {
         return;
     };

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. Run tools through a dev shell that has the toolchain: `nix develop /home/miki/projects/personal/ytmusic-tui -c <cmd>` (there is no flake here).
+Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. The toolchain is pinned in `rust-toolchain.toml` (the MSRV, 1.98) and rustup picks it up; without rustup, set `DESLOPFY_DEVSHELL` to a nix dev shell and the pre-commit hook runs in it.
 
 ## Done means green
 
@@ -25,10 +25,11 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/main.rs` | the `cargo-deslopfy` binary, one call into `cli::run_with` |
 | `src/cli.rs` | `lint`, `measure`, `rules`, exit codes, `run_with(extra)` |
 | `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the three options |
+| `src/diff.rs` | `--changed-since`: changed lines from `git diff`, untracked files |
 | `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
 | `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
 | `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, `why`, `fix`, comment flag; `Tier`, `RuleInfo` |
-| `src/check.rs` | public extension point: `Check` trait, `SourceFile` |
+| `src/check.rs` | public extension point: `Check` trait, `MacroArms`, `SourceFile` |
 | `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
 | `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
 | `src/lint/{paths,macros,attrs,flow,types}.rs` | name resolution, macro-body reparse, attributes and test detection, intra-function dataflow, receiver types |

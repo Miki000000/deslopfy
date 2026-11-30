@@ -6,7 +6,8 @@
 //! - `//@ config: <toml line>` any number of times: lines of a `deslopfy.toml`, e.g.
 //!   `//@ config: options.magic-number.exempt-callees = ["Constraint"]`.
 //! - `//@ file: src/x.rs` starts a source file; all files of a fixture form one project, and
-//!   the path decides which crate and module the file is in.
+//!   the path decides which crate and module the file is in. Code before the first `//@ file:`
+//!   is `src/lib.rs`, so a fixture of one file needs no header.
 //! - `//~ rule[, rule]` at the end of a line expects exactly those findings on that line; the
 //!   marker is cut before linting, so it never shows up as a comment.
 //! - `//~ rule: some words` additionally requires the finding's message to contain `some words`,
@@ -25,6 +26,9 @@ use crate::error::Error;
 use crate::lint::{self, LINT_ALLOW, Location, Project, Rules, SourceRef};
 
 type Expected = BTreeSet<(usize, String)>;
+
+/// Where code before any `//@ file:` goes: dropping it would let a fixture test nothing.
+const DEFAULT_PATH: &str = "src/lib.rs";
 
 struct Section {
     path: String,
@@ -89,6 +93,14 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
                 needles: BTreeMap::new(),
             });
             continue;
+        }
+        if fixture.sections.is_empty() && !raw.trim().is_empty() {
+            fixture.sections.push(Section {
+                path: DEFAULT_PATH.to_owned(),
+                text: String::new(),
+                expected: Expected::new(),
+                needles: BTreeMap::new(),
+            });
         }
         let Some(section) = fixture.sections.last_mut() else {
             continue;
@@ -176,32 +188,45 @@ fn compare_sections(
     let mut problems = Vec::new();
     for (section, source) in fixture.sections.iter().zip(&refs) {
         let file = SourceFile::new(source, &project, &config.options);
-        let diags: Vec<lint::Diag> = lint::lint_file(&file, checks, rules)
-            .into_iter()
-            .filter(|diag| fixture.rules.iter().any(|rule| rule == diag.rule))
-            .collect();
-        let actual: Expected = diags
-            .iter()
-            .map(|diag| (diag.line, diag.rule.to_owned()))
-            .collect();
-        for ((line, rule), needle) in &section.needles {
-            let worded = diags
-                .iter()
-                .filter(|diag| diag.line == *line && diag.rule == rule)
-                .any(|diag| diag.msg.contains(needle.as_str()));
-            if actual.contains(&(*line, rule.clone())) && !worded {
-                problems.push(format!(
-                    "{name} {}:{line}: {rule} found, but its message lacks `{needle}`",
-                    section.path
-                ));
+        let diags: Vec<lint::Diag> = match lint::lint_file(&file, checks, rules) {
+            Ok(diags) => diags
+                .into_iter()
+                .filter(|diag| fixture.rules.iter().any(|rule| rule == diag.rule))
+                .collect(),
+            Err(error) => {
+                problems.push(format!("{name}: {error}"));
+                continue;
             }
+        };
+        problems.extend(compare_section(name, section, &diags));
+    }
+    problems
+}
+
+/// What one file of a fixture found against what its `//~` markers expect.
+fn compare_section(name: &str, section: &Section, diags: &[lint::Diag]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let actual: Expected = diags
+        .iter()
+        .map(|diag| (diag.line, diag.rule.to_owned()))
+        .collect();
+    for ((line, rule), needle) in &section.needles {
+        let worded = diags
+            .iter()
+            .filter(|diag| diag.line == *line && diag.rule == rule)
+            .any(|diag| diag.msg.contains(needle.as_str()));
+        if actual.contains(&(*line, rule.clone())) && !worded {
+            problems.push(format!(
+                "{name} {}:{line}: {rule} found, but its message lacks `{needle}`",
+                section.path
+            ));
         }
-        for (line, rule) in actual.difference(&section.expected) {
-            problems.push(format!("{name} {}:{line}: unexpected {rule}", section.path));
-        }
-        for (line, rule) in section.expected.difference(&actual) {
-            problems.push(format!("{name} {}:{line}: missing {rule}", section.path));
-        }
+    }
+    for (line, rule) in actual.difference(&section.expected) {
+        problems.push(format!("{name} {}:{line}: unexpected {rule}", section.path));
+    }
+    for (line, rule) in section.expected.difference(&actual) {
+        problems.push(format!("{name} {}:{line}: missing {rule}", section.path));
     }
     problems
 }
@@ -293,4 +318,113 @@ pub fn check_fixtures_with(
         }
     }
     problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_fixture, run_fixture};
+    use crate::check::{Check, SourceFile};
+    use crate::lint::Findings;
+    use crate::rules::{RuleInfo, Tier};
+
+    /// A custom check named `name` that does `act` on every file.
+    struct Probe {
+        rules: &'static [RuleInfo],
+        act: fn(&SourceFile<'_>, &mut Findings<'_>),
+    }
+
+    impl Check for Probe {
+        fn rules(&self) -> &'static [RuleInfo] {
+            self.rules
+        }
+
+        fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+            (self.act)(file, out);
+        }
+    }
+
+    static GOOD: [RuleInfo; 1] = [RuleInfo::new("probe-rule", Tier::Default, "s", "w", "f")];
+    static BAD_NAME: [RuleInfo; 1] = [RuleInfo::new("Bad Name)", Tier::Default, "s", "w", "f")];
+    static RESERVED: [RuleInfo; 1] = [RuleInfo::new("lint-allow", Tier::Default, "s", "w", "f")];
+    static EMPTY: [RuleInfo; 1] = [RuleInfo::new("", Tier::Default, "s", "w", "f")];
+
+    fn problems_of(
+        rules: &'static [RuleInfo],
+        act: fn(&SourceFile<'_>, &mut Findings<'_>),
+    ) -> Vec<String> {
+        let fixture = parse_fixture(
+            "probe.rs".to_owned(),
+            "//@ rules: probe-rule\npub fn first() {}\n",
+        );
+        let check: Box<dyn Check> = Box::new(Probe { rules, act });
+        run_fixture(&fixture, &[crate::lint::builtin(), check])
+    }
+
+    #[test]
+    fn rule_names_must_be_kebab_case_and_not_reserved() {
+        for (rules, why) in [
+            (&BAD_NAME, "not kebab-case"),
+            (&RESERVED, "reserved"),
+            (&EMPTY, "is empty"),
+        ] {
+            let problems = problems_of(rules, |_, _| {});
+            assert!(
+                problems.iter().any(|problem| problem.contains(why)),
+                "{why}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reporting_an_undeclared_rule_is_an_error() {
+        let problems = problems_of(&GOOD, |file, out| {
+            out.report(file.tree(), "not-declared", "x");
+        });
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("`not-declared`") && problem.contains("declares")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_panicking_check_names_its_rules_and_the_file() {
+        let problems = problems_of(&GOOD, |_, _| panic!("boom"));
+        assert!(
+            problems.iter().any(|problem| problem.contains("probe-rule")
+                && problem.contains("src/lib.rs")
+                && problem.contains("boom")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn an_offset_past_the_end_stays_on_the_last_line() {
+        let fixture = parse_fixture(
+            "offset.rs".to_owned(),
+            "//@ rules: probe-rule\npub fn first() {} //~ probe-rule\n",
+        );
+        let check: Box<dyn Check> = Box::new(Probe {
+            rules: &GOOD,
+            act: |file, out| out.report(file.text().len() + 500, "probe-rule", "x"),
+        });
+        let problems = run_fixture(&fixture, &[crate::lint::builtin(), check]);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn code_before_any_file_header_is_src_lib_and_still_checked() {
+        let fixture = parse_fixture(
+            "headerless.rs".to_owned(),
+            "//@ rules: todo-marker\npub fn wrong() -> i32 { 1 } //~ todo-marker\n",
+        );
+        let problems = run_fixture(&fixture, &[crate::lint::builtin()]);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("src/lib.rs:1: missing todo-marker")),
+            "a wrong expectation without `//@ file:` is reported: {problems:?}"
+        );
+    }
 }

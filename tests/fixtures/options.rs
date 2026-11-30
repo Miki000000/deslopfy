@@ -22,6 +22,6 @@ fn flatten() {
 }
 //@ file: src/words.rs
 fn why() {
-    // reads the cache first porque a rede é lenta //~ comment-without-why
+    // reads the cache first perché la rete è lenta //~ comment-without-why
     cache();
 }

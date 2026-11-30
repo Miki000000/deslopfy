@@ -26,6 +26,15 @@ fn injectable(name: &str, id: u32, table: &str) {
     let wrapped = format!("SELECT a FROM t WHERE name IN ({})", join(name)); //~ sql-format
 }
 
+fn any_case(user: &str, id: u32) {
+    let lowercase = format!("select * from users where name = '{}'", user); //~ sql-format
+    let mixed = format!("Select name From users Where id = {id}"); //~ sql-format
+    let update = format!("update users set name = '{user}'"); //~ sql-format
+    let insert = format!("insert into users (name) values ('{user}')"); //~ sql-format
+    let delete = format!("delete from users where id = {}", id); //~ sql-format
+    let joined = format!("select a from t join u on t.id = u.id limit {id}"); //~ sql-format
+}
+
 fn browser_cookies(names: usize) -> String {
     format!( //~ sql-format
         "SELECT name, value, path, expiry FROM moz_cookies \
@@ -51,7 +60,10 @@ fn ui_text(source: &str, version: &str, name: &str) {
     let insert_alone = format!("INSERT {name}");
     let delete_alone = format!("DELETE {name}");
     let update_alone = format!("UPDATE {name}");
-    let lowercase = format!("select * from t where name = '{name}'");
+    let lower_prose = format!("select a track from {source}");
+    let delete_prose = format!("Delete from favorites: {name}");
+    let update_prose = format!("Update the list, then set {name}");
+    let insert_prose = format!("Insert into the queue: {name}");
     let word_inside = format!("SELECTED x FROM {name}");
 }
 
