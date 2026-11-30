@@ -668,17 +668,17 @@ mod tests {
     #[test]
     fn json_carries_the_disabled_core_rules_and_an_empty_array_without_config() {
         let project = Project::new("core_off_json", &[("src/lib.rs", "")]);
-        let document = |project: &Project| -> serde_json::Value {
+        let document = || -> serde_json::Value {
             serde_json::from_str(&stdout(&project.run(&["--format", "json"])))
                 .expect("stdout is one JSON document")
         };
         assert_eq!(
-            document(&project).get("disabled_core"),
+            document().get("disabled_core"),
             Some(&serde_json::json!([])),
             "an empty array when nothing is off"
         );
         project.write("deslopfy.toml", &core_off_config());
-        let disabled = document(&project);
+        let disabled = document();
         assert_eq!(
             disabled.get("disabled_core"),
             Some(&serde_json::json!([
