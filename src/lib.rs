@@ -12,6 +12,7 @@ mod baseline;
 mod check;
 pub mod cli;
 pub mod config;
+mod diff;
 mod error;
 mod glob;
 mod lint;

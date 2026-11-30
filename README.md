@@ -24,12 +24,14 @@ cargo install --git https://github.com/Miki000000/deslopfy
 
 ```sh
 cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
+cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`)
+cargo deslopfy --changed-since origin/main  # only findings on lines changed since a git revision (untracked files count whole)
 cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
 cargo deslopfy rules           # every rule with tier, on/off in this config, a summary, and indented `why:`/`fix:` lines
 cargo deslopfy baseline        # record current counts in deslopfy-baseline.toml
 ```
 
-Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in M file(s)`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on.
+Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in M file(s)`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on. A file that does not parse (as edition 2024, or 2021 for older code) gets a warning on stderr naming its first syntax error. Files are linted on all cores.
 
 Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every workspace member (`cargo metadata`), skipping `target/`. `src/` is one crate (library and binaries together, `src/bin/*` roots of their own); each file in `tests/`, `benches/`, `examples/` is its own crate. Files under `tests/` count as test code. Limits: `#[path]` and manifest target paths outside those directories are not followed.
 
@@ -79,7 +81,7 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `unused-underscore-param` | default | a `_x` parameter of a free fn or inherent method; remove it |
 | `blanket-expect` | default | `#![allow]` or allowing a lint group; use `#[expect(lint, reason = ..)]` |
 | `bool-literal-arg` | default | `true`/`false` passed to a crate function; take an enum. A one-`bool` setter method is exempt when its name is the property (`set_*`, `with_*`, `enable_*`, `show_*`, ..., or the parameter is `yes`/`enabled`/`on`/`value`/`flag` or the method's name or last word) |
-| `comment-without-why` | opt-in | a `//` comment saying what, not why; English only (see `extra-why-words`) |
+| `comment-without-why` | opt-in | a `//` comment saying what, not why; a reason word (`because`, `since`, `so`, `otherwise`, `unless`, and `porque`, `pois`, `senão`, `parce`, `puisque`, `sinon`, `weil`, `sonst`) or `extra-why-words` makes it a why |
 | `magic-number` | opt-in | a numeric literal with no name; extract a `const` |
 | `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
 | `short-ident` | opt-in | a one-letter binding (not `i j x y`, tiny closures, or trait-impl parameters) |
@@ -121,7 +123,7 @@ exempt-callees = ["Constraint", "mode"]        # literal arguments of these call
 extra-field-words = ["sapisid"]                # more snake_case segments that mark a secret
 
 [options.comment-without-why]
-extra-why-words = ["porque", "pois"]           # reason words of your language
+extra-why-words = ["perché", "giacché"]        # reason words of your language
 
 [options.generic-error-message]
 extra-generic-words = ["falhou", "erro"]       # words of your language that never say what failed

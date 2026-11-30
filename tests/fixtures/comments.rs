@@ -29,6 +29,12 @@ fn work() {
     other();
     // yt-dlp exits 1 on the homepage URL, so its status is ignored
     run();
+    // o status é ignorado porque o yt-dlp sai com 1 na página inicial
+    run();
+    // der Status wird ignoriert, weil yt-dlp mit 1 endet
+    run();
+    // ignora o status do yt-dlp //~ comment-without-why
+    run();
     // let x = foo(1); //~ commented-out-code
     // bar(x);
     first();

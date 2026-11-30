@@ -512,6 +512,77 @@ mod tests {
     }
 
     #[test]
+    fn json_format_prints_one_document_with_each_finding() {
+        let project = Project::new("json", &[("src/lib.rs", SHORT_NAME)]);
+        let output = project.run(&["--format", "json"]);
+        assert_eq!(output.status.code(), Some(1), "findings still fail the run");
+        let document: serde_json::Value =
+            serde_json::from_str(&stdout(&output)).expect("stdout is one JSON document");
+        let at = |pointer: &str| document.pointer(pointer).cloned();
+        assert_eq!(
+            at("/findings/0/path"),
+            Some("src/lib.rs".into()),
+            "path: {document}"
+        );
+        assert_eq!(at("/findings/0/line"), Some(2.into()), "line: {document}");
+        assert_eq!(
+            at("/findings/0/rule"),
+            Some("todo-marker".into()),
+            "rule: {document}"
+        );
+        assert_eq!(at("/files"), Some(1.into()), "file count: {document}");
+    }
+
+    #[test]
+    fn an_unknown_format_is_a_usage_error() {
+        let project = Project::new("format_typo", &[("src/lib.rs", "")]);
+        let output = project.run(&["lint", "--format", "xml"]);
+        assert_eq!(output.status.code(), Some(2), "usage error");
+    }
+
+    #[test]
+    fn changed_since_reports_only_lines_the_change_touched() {
+        let project = Project::new(
+            "changed",
+            &[("src/lib.rs", "pub fn first() {\n    // TODO: old\n}\n")],
+        );
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&project.dir)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        project.write(
+            "src/lib.rs",
+            "pub fn first() {\n    // TODO: old\n    // TODO: new\n}\n",
+        );
+        project.write("src/fresh.rs", "// TODO: untracked\n");
+        let output = project.run(&["--changed-since", "HEAD"]);
+        let printed = stdout(&output);
+        assert!(
+            printed.contains("src/lib.rs:3:") && !printed.contains("src/lib.rs:2:"),
+            "only the added line of a tracked file: {printed}"
+        );
+        assert!(
+            printed.contains("src/fresh.rs:1:"),
+            "an untracked file is new as a whole: {printed}"
+        );
+    }
+
+    #[test]
     fn a_file_with_a_syntax_error_is_named_on_stderr() {
         let project = Project::new(
             "broken",
@@ -521,6 +592,20 @@ mod tests {
         assert!(
             stderr(&output).contains("warning: src/lib.rs:2: syntax error"),
             "the broken file and line are named: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn a_file_of_an_older_edition_gets_no_syntax_warning() {
+        let project = Project::new(
+            "older_edition",
+            &[("src/lib.rs", "mod gen {\n    pub fn first() {}\n}\n")],
+        );
+        let output = project.run(&[]);
+        assert!(
+            !stderr(&output).contains("syntax error"),
+            "`gen` is a name before edition 2024: {}",
             stderr(&output)
         );
     }

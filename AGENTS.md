@@ -25,6 +25,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/main.rs` | the `cargo-deslopfy` binary, one call into `cli::run_with` |
 | `src/cli.rs` | `lint`, `measure`, `rules`, exit codes, `run_with(extra)` |
 | `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the three options |
+| `src/diff.rs` | `--changed-since`: changed lines from `git diff`, untracked files |
 | `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
 | `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
 | `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, `why`, `fix`, comment flag; `Tier`, `RuleInfo` |

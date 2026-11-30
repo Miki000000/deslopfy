@@ -3,11 +3,16 @@
 ## Unreleased
 
 ### Changed (breaking)
+- `Check` requires `Sync`: files are linted on all cores, which roughly halves the run on a large crate. A rule without interior mutability needs no change.
 - `drop-call-result` reports `let _ = ..` and `let _x = ..` on `std::fs`/`std::io`/`tokio::fs` calls, `File::open` and the parsing calls of `result-to-default` (`let _ = fs::remove_file(..)`, until now only `fs::remove_file(..).ok();` was reported). Best-effort cleanup that may fail needs a `lint-allow` saying so, or a match on `NotFound`.
 - One table of fallible library calls (`std_failure`) is read by `drop-call-result`, `swallowed-error` and `result-to-default`, so the three agree on which calls return a `Result`; `swallowed-error` still accepts `.parse().ok()`/`env::var(..).ok()` keeping the `Option`.
 - A `lint-allow` reason needs two distinct words that are not the rule's name (`drop-call-result drop-call-result drop-call-result` is rejected).
 
 ### Added
+- `--format json` prints one JSON document: `findings` (`path`, `line`, `column`, `rule`, `message`), `stale_baseline` and `files`.
+- `--changed-since <rev>` reports only findings on lines added or changed since a git revision (working tree included; untracked files count as new), so a pull request is held to the rules on its own lines.
+- `comment-without-why` knows the reason words of Portuguese and Spanish (`porque`, `pois`, `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`) without `extra-why-words`.
+- A file that parses only as edition 2021 (`mod gen;`) is read as 2021 instead of being reported as a syntax error.
 - A file the parser cannot read whole gets a warning on stderr naming its first syntax error; it is still linted as far as it parses.
 - `sql-format` reads keywords in any case (`format!("select * from users where name = '{}'", user)`); outside upper case the text must also hold a `where`, `values`, `join`, `limit`, `order`, `group`, `having`, `returning`, `*` or `=`, so UI text stays unreported.
 - `narrative-comment` reports `to fix the bug` anywhere in a comment and a comment that opens with an edit: `Added this`/`Added it`/`Added to fix`, `Changed from`/`Changed this`, `Updated to use`/`Updated this`, `Fixed the bug`/`Fixed a bug`, `Refactored`, `Moved from`/`Moved here` (not in docs).

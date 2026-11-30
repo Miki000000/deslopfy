@@ -11,7 +11,8 @@ use crate::rules::RuleInfo;
 ///
 /// The linter calls [`Check::check`] once per file, after reading the whole project, so a rule
 /// can ask about other files through [`SourceFile::crate_facts`] without parsing them itself.
-pub trait Check {
+/// Files are linted on several threads at once, hence `Sync`.
+pub trait Check: Sync {
     /// Every rule this check can report. Static so the rule list is known without running
     /// anything: `rules`, config validation and `lint-allow` all need it first.
     fn rules(&self) -> &'static [RuleInfo];

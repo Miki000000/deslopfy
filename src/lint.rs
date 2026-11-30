@@ -101,17 +101,31 @@ pub struct Diag {
     pub msg: String,
 }
 
-/// Pinned rather than `Edition::CURRENT` so a `ra_ap_syntax` bump cannot change results.
+/// Pinned rather than `Edition::CURRENT` so a `ra_ap_syntax` bump cannot change results. A
+/// file that only parses as 2021 (`mod gen;`, a keyword since 2024) is read as 2021, so code of
+/// an older edition is linted whole instead of cut at the first new keyword.
 pub fn parse(text: &str) -> SyntaxNode {
-    ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024).syntax_node()
+    parse_any_edition(text).syntax_node()
+}
+
+fn parse_any_edition(text: &str) -> ra_ap_syntax::Parse<ra_ap_syntax::SourceFile> {
+    let current = ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024);
+    if current.errors().is_empty() {
+        return current;
+    }
+    let older = ra_ap_syntax::SourceFile::parse(text, Edition::Edition2021);
+    if older.errors().is_empty() {
+        older
+    } else {
+        current
+    }
 }
 
 /// The 1-based line and message of the first syntax error, if the file has any: the parser
 /// recovers and the rules still run, but on a tree that may have lost the code after it.
 #[must_use]
 pub fn first_syntax_error(text: &str) -> Option<(usize, String)> {
-    let parsed = ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024);
-    let error = parsed
+    let error = parse_any_edition(text)
         .errors()
         .into_iter()
         .min_by_key(|error| error.range().start())?;
