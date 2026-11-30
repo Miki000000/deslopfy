@@ -49,6 +49,7 @@ struct PlainComment {
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
     step_comments(cx, root);
+    hedge_comments(cx, root);
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
     let mut plain = Vec::new();
     for tok in root
@@ -500,6 +501,52 @@ fn step_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
                 token.text_range().start().into(),
                 "step-comment",
                 STEP_MSG.into(),
+            );
+        }
+    }
+}
+
+/// Whole phrases of an author doubting their own code. A single hedge word in a sentence is
+/// prose; these say the code was not checked.
+const HEDGE_PHRASES: [&[&str]; 9] = [
+    &["hopefully"],
+    &["i", "think"],
+    &["i", "believe"],
+    &["not", "sure"],
+    &["seems", "to", "work"],
+    &["probably", "works"],
+    &["might", "not", "work"],
+    &["fingers", "crossed"],
+    &["should", "work"],
+];
+
+const HEDGE_MSG: &str = "this comment doubts its own code, so it ships unchecked; verify it, then say what is known (or delete the hedge)";
+
+/// `//` comments with a hedge, outside tests: a test comment saying what "should work" states an
+/// expectation, not a doubt.
+fn hedge_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::COMMENT && tok.text().starts_with("//"))
+    {
+        let in_test = cx.is_test_file() || tok.parent().is_some_and(|parent| cx.in_test(&parent));
+        if in_test || super::is_allow(tok.text()) || is_doc(tok.text()) {
+            continue;
+        }
+        let lower = tok.text().to_lowercase().replace('\u{2019}', "'");
+        let words: Vec<&str> = lower
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '\'')
+            .filter(|word| !word.is_empty())
+            .collect();
+        let hedged = HEDGE_PHRASES
+            .iter()
+            .any(|phrase| words.windows(phrase.len()).any(|window| window == *phrase));
+        if hedged {
+            cx.at(
+                tok.text_range().start().into(),
+                "hedge-comment",
+                HEDGE_MSG.into(),
             );
         }
     }

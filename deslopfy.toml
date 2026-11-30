@@ -6,6 +6,7 @@ partial-cmp-unwrap = "on"
 silenced-dead-code = "on"
 step-comment = "on"
 duplicate-fn-body = "on"
+hedge-comment = "on"
 generic-error-message = "on"
 
 [paths]

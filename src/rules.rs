@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 40] = [
+pub const RULES: [RuleInfo; 41] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -396,4 +396,12 @@ pub const RULES: [RuleInfo; 40] = [
         "a message that fits every failure leaves the reader unable to tell which one happened",
         "say what was being done and what went wrong: the file, the field, the cause",
     ),
+    rule(
+        "hedge-comment",
+        Tier::OptIn,
+        "a `//` comment that doubts its own code (`i think`, `hopefully`, `not sure`, `should work`); verify it and say what is known",
+        "a hedge in a comment means the code shipped unchecked, and it tells the next reader to doubt it too",
+        "verify the code, then state what is known or delete the comment",
+    )
+    .on_comment(),
 ];
