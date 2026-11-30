@@ -39,6 +39,9 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/error.rs` | `Error` |
 | `tests/fixtures/*.rs` | rule fixtures; `tests/fixtures.rs` runs them; `tests/cli.rs` runs the binary |
 | `examples/custom_rule.rs` | a project's own rule, tested by `cargo test` |
+| `corpus/projects.toml` | the corpus: real projects pinned by commit |
+| `corpus/expected/` | findings of the corpus (`<name>.txt`, `<name>.opt-in.txt`), regenerated only by the script or the CI artifact |
+| `scripts/corpus.sh` | lints the corpus, compares with `corpus/expected/`; `--bless`, `--shard`, `--compare` |
 
 ## Adding or changing a rule
 
@@ -46,4 +49,5 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 2. Add the rule to the table in `src/rules.rs` (tier is provisional and changes there only) and implement it in the area module, called from `Builtin::check` in `src/lint.rs`.
 3. Every message says what is wrong, why it matters and how to fix it, in one line; the table entry repeats the why and the fix as separate sentences (`RuleInfo::why`/`fix`), which custom rules must also fill (`require-why-and-fix`).
 4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
-5. Update the rule table and group section of `README.md`.
+5. Run `scripts/corpus.sh` and review its diff in the PR: a rule change lands only with its corpus diff reviewed, and every finding that disappears must be a confirmed false positive, not a lost true finding. Approve with `scripts/corpus.sh --bless` or the `corpus-expected` artifact of the PR's run; `corpus/expected/` is never edited by hand.
+6. Update the rule table and group section of `README.md`.

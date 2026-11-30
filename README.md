@@ -47,7 +47,7 @@ Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every 
 
 There is no `warn` level: a finding fails the run. Adopt in existing code with the baseline below.
 
-A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks.
+A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks. The corpus that CI measures every rule change on is described in [Corpus](#corpus).
 
 Which default and opt-in rules are worth having depends on the project and its stack: review both lists (`cargo deslopfy rules`) and switch rules off or on to fit yours.
 
@@ -243,6 +243,23 @@ fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPr
 A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ rust-version: <x.y>`, `//@ file: src/x.rs` (code before the first one is `src/lib.rs`) and `//~ rule` at the end of a line (`//~ rule: some words` also requires the message to contain `some words`); every rule needs a failing and a clean case. A `//@ name:` that is not one of these is an error. A failure reads `fixture.rs:4 (src/lib.rs:2): ..`: the line in the fixture, then the line in its `//@ file:` section. See `examples/custom_rule.rs`.
 
 **The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
+
+## Corpus
+
+22 real projects, each pinned by commit in `corpus/projects.toml` (libraries, proc-macros, `no_std`, web and async, CLIs, large projects), so a result depends only on deslopfy. `scripts/corpus.sh` fetches only the pinned commit, lints each project twice with `--format json` (default rules, then every rule on) and compares with `corpus/expected/`: `<name>.txt` holds the default findings, `<name>.opt-in.txt` what the opt-in rules add, one `path:line [rule]` per line (no message, so rewording is not a diff). Needs bash, git, jq and cargo.
+
+```bash
+scripts/corpus.sh               # lint all, compare; exit 0 same, 1 differs, 2 a project failed
+scripts/corpus.sh --bless       # same, then replace corpus/expected/
+scripts/corpus.sh --shard 2/4   # lint a quarter of the projects (CI)
+scripts/corpus.sh --compare     # compare an existing result with corpus/expected/
+```
+
+Environment: `DESLOPFY_BIN` (binary; default builds `target/release/cargo-deslopfy`), `CORPUS_DIR` (checkouts, `target/corpus/checkouts`), `CORPUS_OUT` (results, `target/corpus/actual`), `CORPUS_TOOLCHAIN` (`stable`), `CORPUS_DIFF_LIMIT` (lines listed per direction, 200).
+
+The `corpus` workflow runs on every PR that touches the code or the corpus and fails on any difference, with the tables by rule and by project in the job summary. To approve an intended change, run `scripts/corpus.sh --bless` and commit `corpus/expected/` in the same PR, or download the `corpus-expected` artifact of the PR's run into `corpus/expected/`.
+
+A rule change lands only with its corpus diff reviewed in the PR, and every finding that disappears must be a confirmed false positive, not a lost true finding. Swapping a project or bumping a `rev` is its own PR with the expected files regenerated.
 
 ## Limits
 
