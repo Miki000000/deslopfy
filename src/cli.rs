@@ -100,6 +100,7 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
         return list_rules(&rules);
     }
     let files = workspace::exclude(workspace.files, &config.exclude)?;
+    warn_syntax_errors(&files)?;
     let found = diagnostics(&files, &config, &rules, checks);
     match command {
         Command::Measure(rule) => measure(&files, &found, &rules, &rule),
@@ -109,6 +110,22 @@ fn run(args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
             report(&kept.reported, &kept.shrunk, files.len())
         }
     }
+}
+
+/// A file the parser could not read whole is still linted, so say which, or its missing
+/// findings would pass for a clean file.
+fn warn_syntax_errors(files: &[File]) -> Result<(), Error> {
+    let mut err = std::io::stderr().lock();
+    for file in files {
+        if let Some((line, error)) = lint::first_syntax_error(&file.text) {
+            writeln!(
+                err,
+                "deslopfy: warning: {}:{line}: syntax error ({error}); the file is linted as far as it parses, so findings after it may be missing",
+                file.path
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn diagnostics(

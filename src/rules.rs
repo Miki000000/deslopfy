@@ -242,9 +242,9 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "test-without-assertion",
         Tier::Core,
-        "a test with no point where it can fail; assert something or delete it",
-        "a test that cannot fail proves nothing",
-        "assert something or delete it",
+        "a test that checks nothing and fails only if the code panics; assert on the result, or mark a smoke test in a `lint-allow`",
+        "a test that only fails on a panic lets wrong results pass",
+        "assert on the result, or mark a smoke test in a `lint-allow`",
     ),
     rule(
         "deferral-phrase",

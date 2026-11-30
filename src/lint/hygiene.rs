@@ -17,11 +17,18 @@ const COMMENT_PHRASES: [&[&str]; 4] = [
     &["in", "a", "real", "implementation"],
     &["for", "simplicity"],
 ];
-/// In docs only the phrases that are unambiguous: "for simplicity" explains a design there.
-const DOC_PHRASES: [&[&str]; 3] = [
-    &["for", "now"],
+/// In docs only the phrases that are unambiguous: "for simplicity" explains a design there,
+/// and "not yet implemented" may describe the domain (commands a server does not support), so
+/// it counts only when it is said of the item itself ([`says_item_unimplemented`]).
+const DOC_PHRASES: [&[&str]; 2] = [&["for", "now"], &["in", "a", "real", "implementation"]];
+/// The openings of a doc sentence that say the item itself is unfinished, with or without
+/// a `this is` or `it is currently` before the phrase.
+const DOC_UNIMPLEMENTED: [&[&str]; 5] = [
     &["not", "yet", "implemented"],
-    &["in", "a", "real", "implementation"],
+    &["this", "is", "not", "yet", "implemented"],
+    &["it", "is", "not", "yet", "implemented"],
+    &["this", "is", "currently", "not", "yet", "implemented"],
+    &["it", "is", "currently", "not", "yet", "implemented"],
 ];
 /// In strings only these: the shorter hedges are ordinary user-interface text.
 const STRING_PHRASES: [&[&str]; 2] = [
@@ -32,10 +39,12 @@ const STRING_PHRASES: [&[&str]; 2] = [
 const DEFERRAL_WORDS: [&str; 3] = ["stub", "placeholder", "dummy"];
 const TEMPORARY_NOUNS: [&str; 4] = ["fix", "workaround", "solution", "hack"];
 /// A comment that tells the history of an edit instead of the reason for the code.
-const NARRATIVE_PHRASES: [&[&str]; 6] = [
+const NARRATIVE_PHRASES: [&[&str]; 8] = [
     &["now", "uses"],
     &["to", "fix", "the", "bug"],
-    &["previously"],
+    &["this", "previously"],
+    &["it", "previously"],
+    &["we", "previously"],
     &["no", "longer"],
     &["changed", "to"],
     &["as", "requested"],
@@ -43,7 +52,8 @@ const NARRATIVE_PHRASES: [&[&str]; 6] = [
 /// The same history, told by a comment that opens with the edit: `Added this to fix ..`,
 /// `Changed from i32 to i64`. Only at the start, where `added entries`, `updated to the cursor`
 /// or `fixed size` describe the code instead.
-const EDIT_LOG_OPENINGS: [&[&str]; 12] = [
+const EDIT_LOG_OPENINGS: [&[&str]; 13] = [
+    &["previously"],
     &["added", "this"],
     &["added", "it"],
     &["added", "to", "fix"],
@@ -118,6 +128,37 @@ fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
 }
 
+/// A doc line as sentences: a line that continues the previous doc line's sentence starts
+/// with that sentence's tail, so `/// commands that are\n/// not yet implemented` does not
+/// look like a sentence of its own.
+fn sentences_of(tok: &SyntaxToken, raw: &str) -> String {
+    let previous = std::iter::successors(tok.prev_token(), SyntaxToken::prev_token)
+        .find(|before| before.kind() != SyntaxKind::WHITESPACE);
+    let continues = previous.is_some_and(|before| {
+        before.kind() == tok.kind()
+            && !before
+                .text()
+                .trim_end()
+                .ends_with(['.', '!', '?', ';', ':', '/', '*'])
+    });
+    if continues {
+        format!("and {raw}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Whether a sentence of the doc opens with one of [`DOC_UNIMPLEMENTED`].
+fn says_item_unimplemented(doc: &str) -> bool {
+    doc.split(['.', '!', '?', ';', ':'])
+        .map(words)
+        .any(|sentence| {
+            DOC_UNIMPLEMENTED
+                .iter()
+                .any(|phrase| opens_with(&sentence, phrase))
+        })
+}
+
 fn opens_with(text: &[String], phrase: &[&str]) -> bool {
     text.len() >= phrase.len() && text.iter().zip(phrase).all(|(word, want)| word == want)
 }
@@ -176,7 +217,12 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
             .any(|word| DEFERRAL_WORDS.contains(&word.as_str()))
             || (text.iter().any(|word| word == "mock")
                 && !tok.parent().is_some_and(|parent| cx.in_test(&parent))));
-    if phrases.iter().any(|phrase| has_phrase(&text, phrase)) || temporary || loose_word {
+    let unimplemented = is_doc && says_item_unimplemented(&sentences_of(tok, &raw));
+    if phrases.iter().any(|phrase| has_phrase(&text, phrase))
+        || temporary
+        || loose_word
+        || unimplemented
+    {
         cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
     }
     let narrative_phrases: &[&[&str]] = if is_doc {
@@ -203,8 +249,8 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
 
 fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&CrateFacts>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
-        let expects_panic = attrs::attrs_of(function.syntax())
-            .any(|attr| attrs::path_of(&attr) == ["should_panic"]);
+        let expects_panic =
+            attrs::attrs_of(function.syntax()).any(|attr| attrs::is_named(&attr, "should_panic"));
         let returns_result = function.ret_type().is_some_and(|returned| {
             returned
                 .syntax()
@@ -223,7 +269,7 @@ fn test_assertions(cx: &mut Findings<'_>, root: &SyntaxNode, facts: Option<&Crat
             cx.at(
                 start(name.syntax()),
                 "test-without-assertion",
-                "this test cannot fail, so it proves nothing; assert something (`assert_eq!`), call `.expect(\"..\")` or `panic!` (both allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or delete it".into(),
+                "this test checks nothing: it fails only if the code it runs panics, so wrong results pass; assert on them (`assert_eq!`), call `.expect(\"..\")` (allowed in tests), use `?` in a `Result` test that does not end in a bare `Ok(..)`, or, for a smoke test that only proves the code runs, say so in a `lint-allow`".into(),
             );
         }
     }

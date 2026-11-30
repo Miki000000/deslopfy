@@ -1,16 +1,20 @@
 //! `select!` in a loop re-creates every arm's future on each pass, so a timer made in an arm
 //! never fires while other arms stay busy, and a read cancelled midway drops what it had read.
 
-use ra_ap_syntax::ast::{self, AstNode as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
+use super::flow;
 use super::macros::{self, Body, Expansion};
 use super::paths::Uses;
 
 const TIMER_RULE: &str = "select-timer-reset";
 const CANCEL_RULE: &str = "select-cancel-unsafe";
-const TIMERS: [&str; 3] = ["sleep", "sleep_until", "timeout"];
+const TIMERS: [&str; 4] = ["sleep", "sleep_until", "timeout", "timeout_at"];
+/// Timers that wait for an absolute instant: made again with the same deadline they still fire
+/// on time, so only a deadline computed afresh each pass (`Instant::now() + d`) resets them.
+const DEADLINE_TIMERS: [&str; 2] = ["sleep_until", "timeout_at"];
 const NOT_CANCEL_SAFE: [&str; 7] = [
     "read_exact",
     "read_to_end",
@@ -91,6 +95,39 @@ fn arm_futures(expansion: &Expansion) -> Vec<ast::Expr> {
         .collect()
 }
 
+/// Whether a deadline is taken from the clock on each pass: it calls `now()` itself, or is a
+/// name bound inside the loop around the `select!` to a value that does.
+fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode) -> bool {
+    let reads_clock = |node: &SyntaxNode| {
+        node.descendants()
+            .filter_map(ast::NameRef::cast)
+            .any(|name| name.text() == "now")
+    };
+    if reads_clock(deadline.syntax()) {
+        return true;
+    }
+    let ast::Expr::PathExpr(path) = deadline else {
+        return false;
+    };
+    let Some(name) = path.path().and_then(|full| full.as_single_name_ref()) else {
+        return false;
+    };
+    let Some(around) = anchor.ancestors().find(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
+        )
+    }) else {
+        return false;
+    };
+    flow::init_before(name.text(), anchor).is_some_and(|init| {
+        around
+            .text_range()
+            .contains_range(init.syntax().text_range())
+            && reads_clock(init.syntax())
+    })
+}
+
 /// Offset in the expansion, rule and message for a call that starts over on every pass. A read
 /// or write is let through when every other arm leaves the loop, since the data lost to a
 /// cancellation then dies with the loop anyway.
@@ -108,7 +145,12 @@ fn recreated(
         let name = full.last()?;
         let tokio_timer =
             matches!(full.as_slice(), [first, second, _] if first == "tokio" && second == "time");
-        if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) {
+        let fixed_deadline = DEADLINE_TIMERS.contains(&name.as_str())
+            && !call
+                .arg_list()
+                .and_then(|args| args.args().next())
+                .is_some_and(|deadline| deadline_moves(&deadline, &expansion.anchor));
+        if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) && !fixed_deadline {
             return Some((
                 callee.syntax().text_range().start().into(),
                 TIMER_RULE,

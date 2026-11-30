@@ -203,3 +203,25 @@ fn unreachable(path: &Path) -> Vec<u8> {
     let a = match fs::read(path) { Ok(b) => b, Err(_) => unsafe { hint::unreachable_unchecked() } };
     match fs::read(path) { Ok(b) => b, Err(_) => hint::unreachable_unchecked() }
 }
+
+//@ file: src/lookup.rs
+use std::collections::HashMap;
+use std::env;
+
+struct Store;
+
+impl Store {
+    fn get(&self, key: &str) -> Result<u8, Failure> { Ok(1) }
+
+    fn cached(&self, key: &str) -> u8 {
+        self.get(key).unwrap_or(0) //~ result-to-default: `get`
+    }
+}
+
+fn lookups(map: HashMap<String, u8>, store: Store, key: &str) {
+    let count = map.get(key).map(|v| *v).unwrap_or(0);
+    let local = HashMap::new();
+    let other = local.get(key).map(|v| *v).unwrap_or(0);
+    let stored = store.get(key).unwrap_or(0); //~ result-to-default
+    let port: u16 = env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(80); //~ result-to-default: `var`
+}

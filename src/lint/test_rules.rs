@@ -1,7 +1,7 @@
 //! Rules about tests that cannot fail: early returns, tautologies, fallbacks that hide the
 //! failure, assertions nobody waits for, and test code leaking into production.
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasLoopBody as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
@@ -124,6 +124,9 @@ fn is_ok_literal(expr: &ast::Expr) -> bool {
 }
 
 fn failure_point(node: &SyntaxNode) -> bool {
+    if ast::CallExpr::cast(node.clone()).is_some_and(|call| is_trybuild(&call)) {
+        return true;
+    }
     if is_assertion(node) {
         return !ast::MacroCall::cast(node.clone()).is_some_and(|mac| always_holds(&mac));
     }
@@ -156,11 +159,56 @@ pub fn can_fail(body: &ast::BlockExpr, returns_result: bool) -> bool {
     has_failure_point(body) || returns_result && result_leaves_without_ok(body)
 }
 
-/// An assertion, `unwrap`, `expect` or panic that runs in the body itself, not in a spawned task.
+/// An assertion, `unwrap`, `expect` or panic that runs in the body itself, not in a spawned task
+/// or a loop over nothing.
 pub fn has_failure_point(body: &ast::BlockExpr) -> bool {
     body.syntax()
         .descendants()
-        .any(|node| failure_point(&node) && !is_spawned(&node))
+        .any(|node| failure_point(&node) && !is_spawned(&node) && !in_empty_loop(&node))
+}
+
+/// Inside `for _ in vec![]`, `[]`, `Vec::new()` or `iter::empty()`: the body never runs.
+fn in_empty_loop(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .filter_map(ast::ForExpr::cast)
+        .filter(|each| {
+            each.loop_body()
+                .is_some_and(|body| body.syntax().text_range().contains_range(node.text_range()))
+        })
+        .filter_map(|each| each.iterable())
+        .any(|iterable| is_empty_collection(&peel(iterable)))
+}
+
+fn is_empty_collection(expr: &ast::Expr) -> bool {
+    const EMPTY_CALLS: [&str; 5] = [
+        "Vec::new",
+        "iter::empty",
+        "std::iter::empty",
+        "VecDeque::new",
+        "HashMap::new",
+    ];
+    if let ast::Expr::ArrayExpr(array) = expr {
+        return array.exprs().next().is_none() && array.semicolon_token().is_none();
+    }
+    if let ast::Expr::CallExpr(call) = expr {
+        return call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_none())
+            && call
+                .expr()
+                .is_some_and(|callee| EMPTY_CALLS.contains(&squash(callee.syntax()).as_str()));
+    }
+    let ast::Expr::MacroExpr(mac) = expr else {
+        return false;
+    };
+    mac.macro_call().is_some_and(|call| {
+        macro_name(&call).is_some_and(|name| name == "vec")
+            && call.token_tree().is_some_and(|tree| {
+                tree.syntax()
+                    .children_with_tokens()
+                    .all(|part| part.kind().is_punct() || part.kind() == SyntaxKind::WHITESPACE)
+            })
+    })
 }
 
 fn is_loop(node: &SyntaxNode) -> bool {
@@ -352,6 +400,14 @@ fn fixed_truth(expr: &ast::Expr) -> Option<bool> {
             None
         }
     }
+}
+
+/// `trybuild::TestCases::new()`: its cases panic on drop when a compile result differs.
+fn is_trybuild(call: &ast::CallExpr) -> bool {
+    call.expr().is_some_and(|callee| {
+        let text = callee.syntax().text().to_string();
+        text.starts_with("trybuild::") || text == "TestCases::new"
+    })
 }
 
 /// Literals joined by arithmetic: a value fixed at compile time.

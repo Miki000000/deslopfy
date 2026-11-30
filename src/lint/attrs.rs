@@ -36,6 +36,20 @@ pub fn tokens_of(attr: &ast::Attr) -> Vec<String> {
     tokens(attr.syntax())
 }
 
+/// `#[name]`, or `#[cfg_attr(pred, name(..))]`, which applies it in the builds that matter
+/// to it (`should_panic` under `debug_assertions`).
+#[must_use]
+pub fn is_named(attr: &ast::Attr, name: &str) -> bool {
+    if path_of(attr) == [name] {
+        return true;
+    }
+    let tokens = tokens_of(attr);
+    let head = tokens
+        .iter()
+        .find(|tok| !matches!(tok.as_str(), "#" | "!" | "["));
+    head.is_some_and(|head| head == "cfg_attr") && tokens.iter().any(|tok| tok == name)
+}
+
 /// `#[test]`, `#[tokio::test]` (anything ending in `::test`), or a `cfg` that mentions `test`
 /// outside a `not(..)`.
 #[must_use]

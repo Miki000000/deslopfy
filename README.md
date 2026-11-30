@@ -53,10 +53,10 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `blocking-transitive` | default | async code calling a crate function that blocks further down; break the chain at its first link |
 | `unanalyzable-macro` | core | a `select!`/`join!` whose arms the linter cannot read; write arms as `pattern = future => handler` |
 | `unresolved-glob` | core | a glob import of a std module the linter cannot resolve; import the names you use |
-| `drop-call-result` | default | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`); propagate, log or handle it |
+| `drop-call-result` | default | a `Result` dropped on purpose (`drop(call)`, `let _x = call`, `let _ = call`, including `std::fs`/`std::io` calls such as `let _ = fs::remove_file(..)`); propagate, log or handle it |
 | `result-to-default` | core | `.unwrap_or*`/`.map_or*` (also after `.ok()`), or a `match` with `Err(_) => <literal, constant or empty constructor>`, turning a fallible call into a default in production code; handle the error. Fallible calls: `std::fs`/`std::io`, `File::open`, `send`/`recv`/`write`/`flush`-style methods, this crate's functions returning `Result`, `str::parse` (without a turbofish only when the crate has no `parse()` of its own), `std::env::var`, `T::from_str`/`from_str_radix` and `serde_json`/`toml`/`serde_yaml` `from_*` |
 | `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`, or `.ok()` keeping an `Option`); log it, propagate it or justify it |
-| `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
+| `test-without-assertion` | core | a test that checks nothing: no assertion, `unwrap`/`expect`, panic, `?` or call to a crate helper that can fail; assert on the result, or say in a `lint-allow` that it is a smoke test. A helper called by name counts when every crate function of that name can fail; `should_panic` also counts inside `cfg_attr`; `trybuild::TestCases` counts; an assert in `for _ in vec![]`/`[]`/`Vec::new()` or always true (`x \|\| true`) does not |
 | `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |
 | `tautological-assert` | core | an assert comparing a value with itself, or an `assert!` whose condition is always true (`x || true`, `!(x && false)`); compare with an independent value. Such an assert does not count as a failure point for `test-without-assertion` |
 | `masked-test-failure` | core | an assert where an `unwrap_or*` fallback equals the expected value; use `.expect(..)` |
@@ -64,21 +64,21 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `fixed-temp-path` | core | a fixed temp path in a test; use a unique per-test directory |
 | `select-cancel-unsafe` | core | `read_exact`/`read_line`/`write_all`.. in a `select!` arm in a loop, losing data when another arm wins (not reported when every other arm breaks or returns); use a task or a cancel-safe call |
 | `flattened-error` | default | `map_err` turning the error into a string; keep the error and add context |
-| `select-timer-reset` | default | `sleep`/`timeout` built inside a `select!` arm in a loop; create it before the loop |
+| `select-timer-reset` | default | `sleep`/`timeout` built inside a `select!` arm in a loop; create it before the loop. `sleep_until`/`timeout_at` only when the deadline is computed afresh each pass (`Instant::now() + d`, directly or through a `let` inside the loop) |
 | `secret-in-debug` | default | a secret-named field under derived `Debug`; implement `Debug` by hand |
 | `sql-format` | default | SQL built with `format!` interpolation; bind parameters. Keywords in any case count; outside upper case the text also needs a `where`, `values`, `join`, `limit`, `order`, `group`, `having`, `returning`, `*` or `=`, so UI text such as `select a track from {source}` is not SQL |
 | `blocking-fs-probe` | default | `Path` probes (`exists`, `is_dir`) in async code; use async fs or `spawn_blocking` |
 | `cfg-test-in-production` | default | `cfg!(test)` / `#[cfg(not(test))]` in production; inject the difference |
 | `commented-out-code` | default | commented-out code; delete it |
 | `todo-marker` | default | `TODO`/`FIXME`/`XXX`/`HACK` in a comment; finish or delete |
-| `deferral-phrase` | default | wording announcing unfinished work; finish it or delete it |
-| `narrative-comment` | default | a comment narrating an edit (`now uses`, `previously`, `no longer`, `changed to`, `as requested`, `to fix the bug`, or a comment opening with `Added this`, `Changed from`, `Updated to use`, `Fixed the bug`, `Refactored`, `Moved from` and similar); delete it, git has the history |
+| `deferral-phrase` | default | wording announcing unfinished work; finish it or delete it. In docs, "not yet implemented" counts only when a sentence opens with it (optionally after `this is`/`it is currently`), so a doc describing what another system does not implement passes |
+| `narrative-comment` | default | a comment narrating an edit (`now uses`, `this/it/we previously` or a comment opening with `previously`, `no longer`, `changed to`, `as requested`, `to fix the bug`, or a comment opening with `Added this`, `Changed from`, `Updated to use`, `Fixed the bug`, `Refactored`, `Moved from` and similar); delete it, git has the history |
 | `redundant-comment` | default | a comment restating its code line, operators read as words (`*` multiply, `+` add, `-` subtract, `/` divide, `%` modulo, `+=` increment, `==` equals, ..); delete it |
 | `redundant-doc` | default | a doc repeating the name or signature; state a reason or delete |
 | `version-suffix-ident` | default | `foo_v2`/`foo_old` beside `foo`; keep one |
 | `unused-underscore-param` | default | a `_x` parameter of a free fn or inherent method; remove it |
 | `blanket-expect` | default | `#![allow]` or allowing a lint group; use `#[expect(lint, reason = ..)]` |
-| `bool-literal-arg` | default | `true`/`false` passed to a crate function; take an enum |
+| `bool-literal-arg` | default | `true`/`false` passed to a crate function; take an enum. A one-`bool` setter method is exempt when its name is the property (`set_*`, `with_*`, `enable_*`, `show_*`, ..., or the parameter is `yes`/`enabled`/`on`/`value`/`flag` or the method's name or last word) |
 | `comment-without-why` | opt-in | a `//` comment saying what, not why; English only (see `extra-why-words`) |
 | `magic-number` | opt-in | a numeric literal with no name; extract a `const` |
 | `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
@@ -100,7 +100,7 @@ Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`
 // lint-allow(swallowed-error): the socket is already closed, so there is nobody to tell
 ```
 
-It covers exactly one line: its own when trailing code; otherwise the next line of code (for comment rules, the next non-blank line). The reason needs at least three words and must not be the rule name. An allow with an unknown rule, a thin reason, or one that suppresses nothing is itself an error (`lint-allow`) and cannot be allowed. An allow for a rule that is switched off is ignored.
+It covers exactly one line: its own when trailing code; otherwise the next line of code (for comment rules, the next non-blank line). The reason needs at least three words, two of them different from each other and from the words of the rule name. An allow with an unknown rule, a thin reason, or one that suppresses nothing is itself an error (`lint-allow`) and cannot be allowed. An allow for a rule that is switched off is ignored.
 
 ## Configuration: `deslopfy.toml` (workspace root; absent means defaults)
 

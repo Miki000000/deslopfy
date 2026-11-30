@@ -189,6 +189,10 @@ fn narrative() {
     run();
     // the cache is used since reads are slow
     run();
+    // If there was a value previously associated with the key, it is returned
+    run();
+    // it previously held the lock, so readers waited //~ narrative-comment
+    run();
     // Added this to fix the bug //~ narrative-comment
     run();
     // Changed from i32 to i64 //~ narrative-comment
@@ -215,6 +219,15 @@ fn narrative() {
 
 /// for now this retries //~ deferral-phrase
 fn doc_deferral() {}
+/// Not yet implemented. //~ deferral-phrase
+fn doc_unfinished() {}
+/// Parses the frame. This is not yet implemented for arrays. //~ deferral-phrase
+fn doc_unfinished_sentence() {}
+/// Commands the server knows but are not yet implemented by this client.
+fn doc_domain() {}
+/// Commands the server knows but that are
+/// not yet implemented by this client.
+fn doc_domain_wrapped() {}
 /// now uses the cache //~ narrative-comment
 fn doc_narrative() {}
 /// A stub of the clock; previously a placeholder, it no longer is, and was changed to a vec.
@@ -432,3 +445,67 @@ const SEEK_STEP: u32 = 5;
 fn checked() { assert!(run(), "runs"); }
 
 fn tidy(used: u8) {}
+
+//@ file: src/widgets/table.rs
+fn test_case(input: &str, expected: &str) {
+    assert_eq!(render(input), expected, "rendered");
+}
+fn check(input: &str) {
+    assert!(valid(input), "valid");
+}
+
+#[test]
+fn table_renders() {
+    test_case("a", "a");
+}
+
+#[test]
+fn table_checks() { //~ test-without-assertion
+    check("a");
+}
+
+//@ file: src/widgets/list.rs
+fn test_case(input: &str, expected: &str) {
+    assert_eq!(render_list(input), expected, "rendered");
+}
+fn check(input: &str) {
+    render_list(input);
+}
+
+#[test]
+fn list_renders() {
+    test_case("b", "b");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "overflow"))]
+fn overflows_in_debug() {
+    render_list("a very long line");
+}
+
+#[test]
+fn never_asserts() { //~ test-without-assertion
+    for case in vec![] {
+        assert!(valid(case), "valid");
+    }
+}
+
+#[test]
+fn never_asserts_either() { //~ test-without-assertion
+    for case in [] {
+        assert!(valid(case), "valid");
+    }
+}
+
+#[test]
+fn asserts_each() {
+    for case in ["a", "b"] {
+        assert!(valid(case), "valid");
+    }
+}
+
+#[test]
+fn ui() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/*.rs");
+}

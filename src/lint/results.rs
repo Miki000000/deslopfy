@@ -7,6 +7,7 @@ use super::Findings;
 use super::flow;
 use super::paths::{Uses, segments};
 use super::project::{CrateFacts, FileFacts};
+use super::types::Scope;
 
 const DROP_RULE: &str = "drop-call-result";
 const SWALLOW_RULE: &str = "swallowed-error";
@@ -20,7 +21,9 @@ const DEFAULTING: [&str; 5] = [
     "map_or_else",
 ];
 /// Functions of the std and of serde formats that only fail on bad input: `std::env::var`, the
-/// `from_str`-like constructors and `serde_json`/`toml`/`serde_yaml` deserializers.
+/// `from_str`-like constructors and `serde_json`/`toml`/`serde_yaml` deserializers. With
+/// [`IO_MODULES`], `File::open` and [`FROM_STR`] this is the one table of fallible library calls,
+/// read by every rule of this module through [`std_failure`].
 const PARSERS: [&[&str]; 4] = [
     &["std", "env", "var"],
     &["serde_json"],
@@ -38,6 +41,12 @@ const FALLIBLE_BUILDERS: [&[&str]; 3] = [
     &["std", "thread", "Builder", "new"],
     &["reqwest", "Client", "builder"],
     &["reqwest", "ClientBuilder", "new"],
+];
+/// Methods that std collections, `Option` and iterators also have: a crate method of the same
+/// name says nothing about a call whose receiver is not known to be of a crate type.
+const STD_METHOD_NAMES: [&str; 14] = [
+    "get", "get_mut", "first", "last", "pop", "find", "next", "peek", "take", "remove", "position",
+    "max", "min", "entry",
 ];
 /// Names that return a `Result` wherever they come from, so a same-named method of this crate
 /// with the same arity cannot excuse them: the collision is exactly what this list is for.
@@ -180,7 +189,7 @@ fn dropped_ok_statements(
                 .is_some_and(|name| name.text() == "ok" || DEFAULTING.contains(&name.text()))
             && let Some(source) = call
                 .receiver()
-                .and_then(|receiver| fallible_source(&receiver, uses, facts))
+                .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Counts))
         {
             cx.at(
                 start(call.syntax()),
@@ -262,30 +271,22 @@ fn fallible_name(
         if name == "collect" && !collects_into_result(call) {
             return None;
         }
-        if starts_in_thread_builder(&expr, uses) {
+        let std_parse = name == "parse" && call.generic_arg_list().is_some();
+        if starts_in_thread_builder(&expr, uses) || std_parse {
             return Some(name);
         }
         let arity = arg_count(call.arg_list());
-        let known = facts.method_returns.get(&(name.clone(), arity)).copied();
+        let known = facts
+            .method_returns
+            .get(&(name.clone(), arity))
+            .copied()
+            .filter(|_| !shadowed_by_std(call, &name, uses, facts));
         (name, known)
     } else if let ast::Expr::CallExpr(call) = &expr {
-        let ast::Expr::PathExpr(callee) = call.expr()? else {
-            return None;
-        };
-        let path = callee.path()?;
-        let name = segments(&path)?.pop()?;
-        let arity = arg_count(call.arg_list());
-        let known = if facts.owns(&path, uses, None)? {
-            Some(
-                facts
-                    .function_returns
-                    .get(&(name.clone(), arity))
-                    .copied()?,
-            )
-        } else {
-            None
-        };
-        (name, known)
+        match called_function(call, uses, facts)? {
+            Called::Library(name) => return Some(name),
+            Called::Other(name, known) => (name, known),
+        }
     } else {
         return None;
     };
@@ -298,6 +299,39 @@ fn fallible_name(
             (position == Position::DropArg && !INFALLIBLE.contains(&name.as_str())).then_some(name)
         }
     }
+}
+
+/// A function call by what is known of its `Result`: a library one from [`std_failure`], or
+/// another with whether this crate's function of that name returns one (`None`: not the crate's).
+enum Called {
+    Library(String),
+    Other(String, Option<bool>),
+}
+
+fn called_function(call: &ast::CallExpr, uses: &Uses, facts: &CrateFacts) -> Option<Called> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let path = callee.path()?;
+    let name = segments(&path)?.pop()?;
+    let library = uses
+        .resolve(&path)
+        .is_some_and(|full| std_failure(&full_refs(&full)).is_some());
+    if library {
+        return Some(Called::Library(name));
+    }
+    let arity = arg_count(call.arg_list());
+    let known = if facts.owns(&path, uses, None)? {
+        Some(
+            facts
+                .function_returns
+                .get(&(name.clone(), arity))
+                .copied()?,
+        )
+    } else {
+        None
+    };
+    Some(Called::Other(name, known))
 }
 
 /// Whether a `collect()` is spelled to build a `Result`, by turbofish or by the type of the
@@ -354,10 +388,10 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         if method.text() == "unwrap_or_else" && diverges(&call, uses, facts) {
             continue;
         }
-        let Some(source) = call.receiver().and_then(|receiver| {
-            fallible_source(&receiver, uses, facts)
-                .or_else(|| parser_source(&receiver, uses, facts))
-        }) else {
+        let Some(source) = call
+            .receiver()
+            .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Counts))
+        else {
             continue;
         };
         if falls_back_to_input(&call, facts) {
@@ -419,9 +453,9 @@ fn matched_defaults(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts
                 value
             }
         });
-        let Some(source) = scrutinee.and_then(|value| {
-            fallible_source(&value, uses, facts).or_else(|| parser_source(&value, uses, facts))
-        }) else {
+        let Some(source) =
+            scrutinee.and_then(|value| fallible_source(&value, uses, facts, Parsing::Counts))
+        else {
             continue;
         };
         cx.at(
@@ -489,7 +523,7 @@ fn error_to_none(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &
         }
         let Some(source) = call
             .receiver()
-            .and_then(|receiver| fallible_source(&receiver, uses, facts))
+            .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Idiomatic))
         else {
             continue;
         };
@@ -735,8 +769,76 @@ fn diverging(facts: &CrateFacts, name: &str) -> bool {
     facts.diverging_fns.contains(name) && facts.fn_names.get(name) == Some(&1)
 }
 
+/// Whether calls that fail only on bad input (`parse`, `env::var`, `from_str`) count:
+/// `.parse().ok()` is how an optional number is written, so keeping its `Option` loses nothing
+/// anyone looks at, while turning it into a default still invents a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parsing {
+    Counts,
+    Idiomatic,
+}
+
+/// Why a library call returns a `Result`: the outside world (files, sockets) or its input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Io,
+    Input,
+}
+
+/// The one table of library functions known to return a `Result`, by resolved path.
+fn std_failure(refs: &[&str]) -> Option<Failure> {
+    let name = refs.last()?;
+    let io = IO_MODULES
+        .iter()
+        .any(|module| refs.len() > module.len() && refs.starts_with(module))
+        || matches!(refs, [.., "File", "open" | "create" | "create_new"]);
+    let parses = PARSERS.iter().any(|module| {
+        refs.starts_with(module) && (refs.len() == module.len() || name.starts_with("from_"))
+    });
+    let from_str = refs.len() > 1 && FROM_STR.contains(name);
+    if io {
+        Some(Failure::Io)
+    } else if parses || from_str {
+        Some(Failure::Input)
+    } else {
+        None
+    }
+}
+
+/// A crate method named like a std one (`get`), called on a receiver not known to be `self`
+/// or of a crate type: it may well be `HashMap::get`, which returns an `Option`.
+fn shadowed_by_std(
+    call: &ast::MethodCallExpr,
+    name: &str,
+    uses: &Uses,
+    facts: &CrateFacts,
+) -> bool {
+    if !STD_METHOD_NAMES.contains(&name) {
+        return false;
+    }
+    let Some(receiver) = call.receiver() else {
+        return true;
+    };
+    let on_self = matches!(&receiver, ast::Expr::PathExpr(path)
+        if path.path().and_then(|full| full.as_single_name_ref()).is_some_and(|word| word.text() == "self"));
+    let scope = Scope {
+        uses,
+        facts,
+        anchor: None,
+    };
+    !on_self
+        && scope
+            .receiver_type(&receiver, call.syntax(), call.syntax())
+            .is_none()
+}
+
 /// The name of the call that yields the `Result` a `.ok()`-like method is applied to.
-fn fallible_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Option<String> {
+fn fallible_source(
+    receiver: &ast::Expr,
+    uses: &Uses,
+    facts: &CrateFacts,
+    parsing: Parsing,
+) -> Option<String> {
     let mut expr = peel(receiver.clone());
     while let ast::Expr::MethodCallExpr(call) = &expr
         && PASSTHROUGH.contains(&call.name_ref()?.text())
@@ -746,9 +848,15 @@ fn fallible_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Opt
     if let ast::Expr::MethodCallExpr(call) = &expr {
         let name = call.name_ref()?.text().to_owned();
         let arity = arg_count(call.arg_list());
+        let returns = facts.method_returns.get(&(name.clone(), arity)).copied();
+        if name == "parse" && arity == 0 {
+            // trusted with a turbofish because only `str::parse` takes a `FromStr` target there
+            let std_parse = call.generic_arg_list().is_some() || returns != Some(false);
+            return (parsing == Parsing::Counts && std_parse).then_some(name);
+        }
         let builder = chain_start(&expr, uses)
             .is_some_and(|full| FALLIBLE_BUILDERS.contains(&full_refs(&full).as_slice()));
-        let crate_result = facts.method_returns.get(&(name.clone(), arity)) == Some(&true);
+        let crate_result = returns == Some(true) && !shadowed_by_std(call, &name, uses, facts);
         return (builder || FALLIBLE.contains(&name.as_str()) || crate_result).then_some(name);
     }
     let ast::Expr::CallExpr(call) = &expr else {
@@ -760,49 +868,16 @@ fn fallible_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Opt
     let path = callee.path()?;
     let name = segments(&path)?.pop()?;
     let full = uses.resolve(&path)?;
-    let refs = full_refs(&full);
-    let io = IO_MODULES
-        .iter()
-        .any(|module| refs.len() > module.len() && refs.starts_with(module));
-    let file = matches!(
-        refs.as_slice(),
-        [.., "File", "open" | "create" | "create_new"]
-    );
+    match std_failure(&full_refs(&full)) {
+        Some(Failure::Io) => return Some(name),
+        Some(Failure::Input) => return (parsing == Parsing::Counts).then_some(name),
+        None => {}
+    }
     let crate_result = facts.owns(&path, uses, None)? && {
         let arity = arg_count(call.arg_list());
         facts.function_returns.get(&(name.clone(), arity)) == Some(&true)
     };
-    (io || file || crate_result).then_some(name)
-}
-
-/// The name of a parsing call a `Result` comes from: `str::parse` (without a turbofish, only
-/// when this crate has no `parse()` that returns something else), or one of [`PARSERS`] and [`FROM_STR`]. Kept apart from
-/// [`fallible_source`] because `.parse().ok()` is how an optional number is written.
-fn parser_source(receiver: &ast::Expr, uses: &Uses, facts: &CrateFacts) -> Option<String> {
-    let mut expr = peel(receiver.clone());
-    while let ast::Expr::MethodCallExpr(call) = &expr
-        && PASSTHROUGH.contains(&call.name_ref()?.text())
-    {
-        expr = peel(call.receiver()?);
-    }
-    if let ast::Expr::MethodCallExpr(call) = &expr {
-        let name = call.name_ref()?.text().to_owned();
-        let arity = arg_count(call.arg_list());
-        let crate_plain = facts.method_returns.get(&(name.clone(), arity)) == Some(&false);
-        let std_parse = call.generic_arg_list().is_some() || !crate_plain;
-        return (name == "parse" && arity == 0 && std_parse).then_some(name);
-    }
-    let ast::Expr::CallExpr(call) = &expr else {
-        return None;
-    };
-    let path = uses.resolve_expr_at(&call.expr()?, None)?;
-    let refs = full_refs(&path);
-    let name = (*refs.last()?).to_owned();
-    let parses = PARSERS.iter().any(|module| {
-        refs.starts_with(module) && (refs.len() == module.len() || name.starts_with("from_"))
-    });
-    let from_str = refs.len() > 1 && FROM_STR.contains(&name.as_str());
-    (parses || from_str).then_some(name)
+    crate_result.then_some(name)
 }
 
 fn full_refs(full: &[String]) -> Vec<&str> {

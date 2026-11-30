@@ -36,6 +36,8 @@ pub use project::{CrateFacts, FileFacts, Location, Project, SourceRef};
 
 /// A reason shorter than this is a label, not a justification.
 const MIN_REASON_WORDS: usize = 3;
+/// Distinct words of a reason that are not the rule's own name.
+const MIN_OWN_WORDS: usize = 2;
 
 /// Not in the rule table because it reports on allows themselves, so no allow may name it.
 pub const LINT_ALLOW: &str = "lint-allow";
@@ -102,6 +104,23 @@ pub struct Diag {
 /// Pinned rather than `Edition::CURRENT` so a `ra_ap_syntax` bump cannot change results.
 pub fn parse(text: &str) -> SyntaxNode {
     ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024).syntax_node()
+}
+
+/// The 1-based line and message of the first syntax error, if the file has any: the parser
+/// recovers and the rules still run, but on a tree that may have lost the code after it.
+#[must_use]
+pub fn first_syntax_error(text: &str) -> Option<(usize, String)> {
+    let parsed = ra_ap_syntax::SourceFile::parse(text, Edition::Edition2024);
+    let error = parsed
+        .errors()
+        .into_iter()
+        .min_by_key(|error| error.range().start())?;
+    let offset: usize = error.range().start().into();
+    let line = text
+        .get(..offset)
+        .map_or(0, |before| before.matches('\n').count())
+        + 1;
+    Some((line, error.to_string()))
 }
 
 /// A well-formed `lint-allow`, as `cargo deslopfy measure` lists them.
@@ -421,9 +440,21 @@ impl<'a> Findings<'a> {
     }
 }
 
+/// At least [`MIN_REASON_WORDS`] words, of which at least [`MIN_OWN_WORDS`] differ from each
+/// other and from the words of the rule's name: `drop-call-result drop-call-result
+/// drop-call-result` repeats the label three times and explains nothing.
 fn reason_is_real(rule: &str, reason: &str) -> bool {
-    let spelled = |text: &str| text.to_ascii_lowercase().replace('-', " ");
-    reason.split_whitespace().count() >= MIN_REASON_WORDS && spelled(reason) != spelled(rule)
+    let lower = reason.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let own: BTreeSet<&str> = words
+        .iter()
+        .copied()
+        .filter(|word| !rule.split('-').any(|part| part == *word))
+        .collect();
+    reason.split_whitespace().count() >= MIN_REASON_WORDS && own.len() >= MIN_OWN_WORDS
 }
 
 /// `what; why; fix` on one line, leaving out the parts a rule left blank under

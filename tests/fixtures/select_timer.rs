@@ -19,7 +19,24 @@ async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
-            _ = sleep_until(deadline) => {} //~ select-timer-reset
+            _ = sleep_until(deadline) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(Instant::now() + DELAY) => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        let moved = Instant::now() + DELAY;
+        tokio::select! {
+            _ = sleep_until(moved) => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            done = timeout_at(deadline, rx.recv()) => handle(done),
+            Some(line) = lines.next_line() => handle(line),
+        }
+        tokio::select! {
+            done = tokio::time::timeout_at(Instant::now() + DELAY, rx.recv()) => handle(done), //~ select-timer-reset
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {

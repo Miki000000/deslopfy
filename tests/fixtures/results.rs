@@ -61,14 +61,15 @@ async fn underscore_bindings(tx: Sender, handle: Handle) {
     let _unwrapped = tx.send(1).unwrap();
     let _guard = span.enter();
     let _touched = handle.touch(1);
-    let _file = std::fs::remove_file(path);
+    let _file = std::fs::remove_file(path); //~ drop-call-result
     let _ = tx.send(1); //~ drop-call-result
     let _ = handle.save(1); //~ drop-call-result
     let _ = tx.send(1)?;
     let _ = span.enter();
     let _ = handle.touch(1);
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path); //~ drop-call-result
 }
+
 
 fn swallowing(items: Vec<u8>) {
     match fetch() { Ok(v) => use_it(v), Err(_) => {} } //~ swallowed-error
@@ -232,4 +233,19 @@ fn ok_in_test() {
 //@ file: benches/ok.rs
 fn bench(path: &Path) {
     let text = std::fs::read_to_string(path).ok();
+}
+
+//@ file: src/cleanup.rs
+use std::fs;
+use std::fs::File;
+
+fn cleanup(dir: &Path) {
+    let _ = fs::create_dir_all(dir); //~ drop-call-result
+    let _ = fs::rename(dir, other); //~ drop-call-result
+    let _ = fs::copy(dir, other); //~ drop-call-result
+    let _ = fs::remove_dir_all(dir); //~ drop-call-result
+    let _ = File::open(dir); //~ drop-call-result
+    let _ = s.parse::<u8>(); //~ drop-call-result
+    let _ = fs::metadata(dir).is_ok();
+    let _ = map.get(key);
 }

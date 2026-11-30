@@ -512,6 +512,31 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_a_syntax_error_is_named_on_stderr() {
+        let project = Project::new(
+            "broken",
+            &[("src/lib.rs", "pub fn first() {\n    let = ;\n}\n")],
+        );
+        let output = project.run(&[]);
+        assert!(
+            stderr(&output).contains("warning: src/lib.rs:2: syntax error"),
+            "the broken file and line are named: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn a_file_that_parses_gets_no_syntax_warning() {
+        let project = Project::new("whole", &[("src/lib.rs", "pub fn first() {}\n")]);
+        let output = project.run(&[]);
+        assert!(
+            !stderr(&output).contains("syntax error"),
+            "no warning for a clean parse: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
     fn a_custom_finding_renders_what_why_fix_on_one_line() {
         let project = Project::new(
             "explained",

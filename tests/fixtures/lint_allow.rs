@@ -78,6 +78,15 @@ fn allow_for_a_comment_rule_covers_only_the_next_nonblank_line() {
 // lint-allow(todo-marker): todo-marker //~ lint-allow
 // TODO: x, because y //~ todo-marker
 
+// lint-allow(todo-marker): todo-marker todo-marker todo-marker //~ lint-allow
+// TODO: x, because y //~ todo-marker
+
+// lint-allow(todo-marker): todo marker todo //~ lint-allow
+// TODO: x, because y //~ todo-marker
+
+// lint-allow(todo-marker): the marker stays, tracked upstream
+// TODO: x, because y
+
 //@ file: src/clean.rs
 async fn allowed() {
     // lint-allow(blocking-in-async): measured and accepted
