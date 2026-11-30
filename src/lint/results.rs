@@ -71,6 +71,7 @@ pub fn check(
     path: &str,
 ) {
     swallowed_errors(cx, root, uses);
+    log_and_propagate(cx, root);
     if let Some(facts) = file.facts {
         dropped_results(cx, root, uses, facts);
         if !is_bench_or_build_script(path) {
@@ -1112,4 +1113,164 @@ pub fn generic_error_messages(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &
         };
         cx.at(offset, GENERIC_RULE, msg);
     }
+}
+
+const LOG_PROPAGATE_RULE: &str = "log-and-propagate";
+const LOG_MACROS: [&str; 7] = [
+    "error", "warn", "info", "debug", "trace", "eprintln", "eprint",
+];
+const LOG_PROPAGATE_MSG: &str = "this logs the error and the code then propagates the same error, so it is reported here and again where it is handled; log it at the boundary that decides, or add context and propagate without logging";
+
+fn as_log_macro(expr: &ast::Expr) -> Option<ast::MacroCall> {
+    let ast::Expr::MacroExpr(wrapper) = expr else {
+        return None;
+    };
+    let mac = wrapper.macro_call()?;
+    let name = mac.path()?.segment()?.name_ref()?;
+    LOG_MACROS.contains(&name.text()).then_some(mac)
+}
+
+/// Whether the macro's arguments name `binding`, as an identifier or as `{binding}` in a format
+/// string.
+fn macro_names(mac: &ast::MacroCall, binding: &str) -> bool {
+    mac.token_tree().is_some_and(|tree| {
+        tree.syntax()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+            .any(|tok| {
+                tok.text() == binding
+                    || tok.kind() == ra_ap_syntax::SyntaxKind::STRING
+                        && tok
+                            .text()
+                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                            .any(|word| word == binding)
+            })
+    })
+}
+
+/// The binding an expression starts from: `e` in `e`, `e.into()` and `e.to_string()`.
+fn root_binding(expr: &ast::Expr) -> Option<String> {
+    let mut current = expr.clone();
+    while let ast::Expr::MethodCallExpr(call) = &current {
+        current = call.receiver()?;
+    }
+    let ast::Expr::PathExpr(path) = current else {
+        return None;
+    };
+    Some(path.path()?.as_single_name_ref()?.text().to_owned())
+}
+
+/// `Err(x..)` as `return Err(x..)` or `Err(x..)?`: the binding handed back.
+fn returned_binding(expr: &ast::Expr) -> Option<String> {
+    let err_call = if let ast::Expr::ReturnExpr(returned) = expr {
+        returned.expr()?
+    } else if let ast::Expr::TryExpr(tried) = expr {
+        tried.expr()?
+    } else {
+        return None;
+    };
+    let ast::Expr::CallExpr(call) = err_call else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    if callee.path()?.as_single_name_ref()?.text() != "Err" {
+        return None;
+    }
+    root_binding(&call.arg_list()?.args().next()?)
+}
+
+fn closure_param(closure: &ast::ClosureExpr) -> Option<String> {
+    let ast::Pat::IdentPat(param) = closure.param_list()?.params().next()?.pat()? else {
+        return None;
+    };
+    Some(param.name()?.text().to_owned())
+}
+
+fn is_propagated(call: &ast::MethodCallExpr) -> bool {
+    call.syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == ra_ap_syntax::SyntaxKind::TRY_EXPR)
+}
+
+/// The same error logged and handed on: `.inspect_err(|e| error!(..))?`, a `map_err` that logs
+/// and returns its argument, or a block that logs `e` and then returns `Err(e)`. A neighbouring
+/// match arm that returns the error is another path, so only one block counts.
+fn log_and_propagate(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
+        let Some(name) = call.name_ref() else {
+            continue;
+        };
+        let Some(ast::Expr::ClosureExpr(closure)) =
+            call.arg_list().and_then(|args| args.args().next())
+        else {
+            continue;
+        };
+        let logs = closure.body().is_some_and(|body| {
+            body.syntax()
+                .descendants()
+                .any(|node| ast::Expr::cast(node).is_some_and(|expr| as_log_macro(&expr).is_some()))
+        });
+        let hands_back = match name.text() {
+            "inspect_err" => true,
+            "map_err" => map_err_returns_argument(&closure),
+            _ => false,
+        };
+        if logs && hands_back && is_propagated(&call) && !cx.in_test(call.syntax()) {
+            cx.at(
+                name.syntax().text_range().start().into(),
+                LOG_PROPAGATE_RULE,
+                LOG_PROPAGATE_MSG.into(),
+            );
+        }
+    }
+    logged_then_returned(cx, root);
+}
+
+/// A block that logs `e` and later returns `Err(e)`, both in the same block.
+fn logged_then_returned(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for list in root.descendants().filter_map(ast::StmtList::cast) {
+        let items: Vec<ast::Expr> = list
+            .statements()
+            .filter_map(|stmt| match stmt {
+                ast::Stmt::ExprStmt(expr) => expr.expr(),
+                ast::Stmt::Item(_) | ast::Stmt::LetStmt(_) => None,
+            })
+            .chain(list.tail_expr())
+            .collect();
+        for (at, item) in items.iter().enumerate() {
+            let Some(mac) = as_log_macro(item) else {
+                continue;
+            };
+            let same_error = items
+                .iter()
+                .skip(at + 1)
+                .filter_map(returned_binding)
+                .any(|binding| macro_names(&mac, &binding));
+            if same_error && !cx.in_test(mac.syntax()) {
+                cx.at(
+                    mac.syntax().text_range().start().into(),
+                    LOG_PROPAGATE_RULE,
+                    LOG_PROPAGATE_MSG.into(),
+                );
+            }
+        }
+    }
+}
+
+/// `|e| { log!(..); e }`: the closure ends by returning its own parameter, so the error is the
+/// same one; a closure that builds another error transforms it and is not a log-and-propagate.
+fn map_err_returns_argument(closure: &ast::ClosureExpr) -> bool {
+    let Some(param) = closure_param(closure) else {
+        return false;
+    };
+    let Some(ast::Expr::BlockExpr(block)) = closure.body() else {
+        return false;
+    };
+    block
+        .stmt_list()
+        .and_then(|list| list.tail_expr())
+        .and_then(|tail| root_binding(&tail).filter(|_| matches!(tail, ast::Expr::PathExpr(_))))
+        .is_some_and(|returned| returned == param)
 }
