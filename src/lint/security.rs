@@ -259,9 +259,18 @@ fn sql_in_format(cx: &mut Findings<'_>, root: &SyntaxNode, trusted: &[String]) {
             continue;
         };
         if (is_sql(&literal) || is_sql_fragment(&literal))
-            && interpolates_value(&literal, &args, &|value| {
-                is_sql_text(value) || is_own_text(value, root) || is_escaped(value, trusted)
-            })
+            && interpolates_value(
+                &literal,
+                &args,
+                &|value| {
+                    is_sql_text(value)
+                        || is_own_text(value, root)
+                        || is_escaped(value, trusted)
+                        || matches!(value, ast::Expr::PathExpr(path)
+                            if path_name(path).is_some_and(|name| escaped_local(&name, mac.syntax(), trusted)))
+                },
+                &|name| escaped_local(name, mac.syntax(), trusted),
+            )
             && !in_trusted_wrapper(&mac, trusted)
             && !only_trusted_uses(&mac, trusted)
             && !cx.in_test(mac.syntax())
@@ -290,6 +299,22 @@ fn is_escaped(value: &ast::Expr, trusted: &[String]) -> bool {
     };
     name.is_some_and(|name| {
         ESCAPERS.contains(&name.as_str()) || name.starts_with("escape_") || trusted.contains(&name)
+    })
+}
+
+/// A local whose `let` initializer is an escaper call, or maps its items through one.
+fn escaped_local(name: &str, at: &SyntaxNode, trusted: &[String]) -> bool {
+    flow::init_before(name, at).is_some_and(|init| {
+        is_escaped(&init, trusted)
+            || init
+                .syntax()
+                .descendants()
+                .filter_map(ast::MethodCallExpr::cast)
+                .filter(|call| call.name_ref().is_some_and(|method| method.text() == "map"))
+                .filter_map(|call| call.arg_list())
+                .flat_map(|args| args.syntax().descendants())
+                .filter_map(ast::Expr::cast)
+                .any(|inner| is_escaped(&inner, trusted))
     })
 }
 
@@ -458,7 +483,9 @@ fn shell_in_format(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let Some((literal, args)) = format_parts(&mac) else {
             continue;
         };
-        if interpolates_value(&literal, &args, &is_constant) && runs_shell(&mac).is_some() {
+        if interpolates_value(&literal, &args, &is_constant, &|_| false)
+            && runs_shell(&mac).is_some()
+        {
             cx.at(
                 start(mac.syntax()),
                 SHELL_RULE,
@@ -788,13 +815,14 @@ fn interpolates_value(
     text: &str,
     args: &[ast::Expr],
     harmless: &dyn Fn(&ast::Expr) -> bool,
+    harmless_name: &dyn Fn(&str) -> bool,
 ) -> bool {
     let values: Vec<(Option<String>, ast::Expr)> = args.iter().map(argument_value).collect();
     let bound = |name: &str| values.iter().any(|(key, _)| key.as_deref() == Some(name));
     values.iter().any(|(_, value)| !harmless(value))
         || inline_names(text)
             .iter()
-            .any(|name| !is_const_name(name) && !bound(name))
+            .any(|name| !is_const_name(name) && !bound(name) && !harmless_name(name))
 }
 
 /// What a value can hold, which settles whether a bare `token` is a credential.
