@@ -151,6 +151,9 @@ fn lint_args(flags: &[&str]) -> Result<LintArgs, Error> {
     Ok(parsed)
 }
 
+/// Terminal output, not source: a Rust file never holds one.
+const ESCAPE: char = '\u{1b}';
+
 fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
     // cargo hands the subcommand name to the binary as its first argument, so `cargo deslopfy
     // rules` arrives as `deslopfy rules` and `cargo mylint rules` as `mylint rules`
@@ -184,8 +187,9 @@ fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome
     workspace.exclude(&config.exclude)?;
     warn_unreadable(program, &workspace.unreadable)?;
     let files = workspace.files;
-    let (found, broken) = diagnostics(&files, &config, &rules, checks)?;
+    let (found, broken, skipped) = diagnostics(&files, &config, &rules, checks)?;
     warn_syntax_errors(program, &broken)?;
+    warn_not_rust(program, &skipped)?;
     match command {
         Command::Measure(rule) => measure(&files, &found, &rules, &rule),
         Command::Baseline => write_baseline(program, &workspace.root, &found),
@@ -230,6 +234,20 @@ fn warn_syntax_errors(program: &Program, broken: &[SyntaxError]) -> Result<(), E
     Ok(())
 }
 
+/// A file full of terminal escapes or broken on its first line is not Rust, so it yields no
+/// findings; say so, or it would pass for a clean file.
+fn warn_not_rust(program: &Program, skipped: &[String]) -> Result<(), Error> {
+    let mut err = std::io::stderr().lock();
+    for path in skipped {
+        writeln!(
+            err,
+            "{}: warning: {path}: skipped because it is not Rust source",
+            program.subcommand
+        )?;
+    }
+    Ok(())
+}
+
 /// A file that is not UTF-8 cannot be parsed, so say which is skipped, or its missing findings
 /// would pass for a clean file.
 fn warn_unreadable(program: &Program, unreadable: &[String]) -> Result<(), Error> {
@@ -244,11 +262,15 @@ fn warn_unreadable(program: &Program, unreadable: &[String]) -> Result<(), Error
     Ok(())
 }
 
-/// Every finding by path, and the files that did not parse whole.
-type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>);
+/// Every finding by path, the files that did not parse whole, and the files skipped as not Rust.
+type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>, Vec<String>);
 
 /// Path, line and message of the first syntax error of a file.
 type SyntaxError = (String, usize, String);
+
+fn not_rust(text: &str, first_error: Option<&(usize, String)>) -> bool {
+    text.contains(ESCAPE) || first_error.is_some_and(|(line, _)| *line == 1)
+}
 
 fn diagnostics(
     files: &[File],
@@ -268,6 +290,12 @@ fn diagnostics(
     let project = Project::build(&refs);
     let lint_one = |source: &SourceRef<'_>| {
         let file = SourceFile::new(source, &project, &config.options);
+        let first_error = project
+            .parse_of(source.path)
+            .and_then(|parsed| lint::first_syntax_error(parsed, source.text));
+        if not_rust(source.text, first_error.as_ref()) {
+            return (Ok(Vec::new()), None, Some(source.path.to_owned()));
+        }
         let found: Result<Vec<(String, Diag)>, Error> =
             lint::lint_file(&file, checks, rules).map(|diags| {
                 diags
@@ -275,11 +303,8 @@ fn diagnostics(
                     .map(|diag| (source.path.to_owned(), diag))
                     .collect()
             });
-        let broken = project
-            .parse_of(source.path)
-            .and_then(|parsed| lint::first_syntax_error(parsed, source.text))
-            .map(|(line, error)| (source.path.to_owned(), line, error));
-        (found, broken)
+        let broken = first_error.map(|(line, error)| (source.path.to_owned(), line, error));
+        (found, broken, None)
     };
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let chunk = refs.len().div_ceil(workers).max(1);
@@ -290,18 +315,20 @@ fn diagnostics(
             .collect();
         let mut found = Vec::new();
         let mut broken = Vec::new();
+        let mut skipped = Vec::new();
         for handle in handles {
             // re-raised because a panic outside a check is the engine's, and it must not pass
             // for a file that found nothing
             let part = handle
                 .join()
                 .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked));
-            for (file_found, file_broken) in part {
+            for (file_found, file_broken, file_skipped) in part {
                 found.extend(file_found?);
                 broken.extend(file_broken);
+                skipped.extend(file_skipped);
             }
         }
-        Ok((found, broken))
+        Ok((found, broken, skipped))
     })
 }
 

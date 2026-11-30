@@ -783,6 +783,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_escape_codes_is_skipped_with_a_warning() {
+        let project = Project::new("not_rust", &[("src/lib.rs", "\u{1b}[0m// TODO: shown\n")]);
+        let output = project.run(&[]);
+        assert!(output.status.success(), "no finding, so success");
+        assert!(
+            !stdout(&output).contains("src/lib.rs:"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(
+            stderr(&output).contains("warning: src/lib.rs: skipped because it is not Rust source"),
+            "{}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn a_later_line_syntax_error_still_reports_findings() {
+        let project = Project::new(
+            "late_error",
+            &[(
+                "src/lib.rs",
+                "// TODO: first\npub fn first() {\n    let = ;\n}\n",
+            )],
+        );
+        let output = project.run(&[]);
+        assert!(
+            stdout(&output).contains("src/lib.rs:1:"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(stderr(&output).contains("warning: src/lib.rs:3: syntax error"));
+        assert!(!stderr(&output).contains("not Rust source"));
+    }
+
+    #[test]
     fn a_file_of_an_older_edition_gets_no_syntax_warning() {
         let project = Project::new(
             "older_edition",
