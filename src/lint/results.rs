@@ -1116,9 +1116,9 @@ pub fn generic_error_messages(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &
 }
 
 const LOG_PROPAGATE_RULE: &str = "log-and-propagate";
-const LOG_MACROS: [&str; 7] = [
-    "error", "warn", "info", "debug", "trace", "eprintln", "eprint",
-];
+/// Logs of an error that is also handed on. `debug!` and `trace!` are diagnostics, which are
+/// meant to repeat what a caller reports.
+const LOG_MACROS: [&str; 4] = ["error", "warn", "eprintln", "eprint"];
 const LOG_PROPAGATE_MSG: &str = "this logs the error and the code then propagates the same error, so it is reported here and again where it is handled; log it at the boundary that decides, or add context and propagate without logging";
 
 fn as_log_macro(expr: &ast::Expr) -> Option<ast::MacroCall> {
@@ -1130,22 +1130,36 @@ fn as_log_macro(expr: &ast::Expr) -> Option<ast::MacroCall> {
     LOG_MACROS.contains(&name.text()).then_some(mac)
 }
 
-/// Whether the macro's arguments name `binding`, as an identifier or as `{binding}` in a format
-/// string.
+/// Whether the macro's arguments cite `binding`: as `{binding}` in a format string, or as an
+/// argument. A word of the text that happens to spell it (`e` in an address) is not a citation.
 fn macro_names(mac: &ast::MacroCall, binding: &str) -> bool {
     mac.token_tree().is_some_and(|tree| {
         tree.syntax()
             .descendants_with_tokens()
             .filter_map(ra_ap_syntax::SyntaxElement::into_token)
             .any(|tok| {
-                tok.text() == binding
-                    || tok.kind() == ra_ap_syntax::SyntaxKind::STRING
-                        && tok
-                            .text()
-                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                            .any(|word| word == binding)
+                if tok.kind() == ra_ap_syntax::SyntaxKind::STRING {
+                    super::test_rules::placeholders(tok.text())
+                        .iter()
+                        .any(|held| held == binding)
+                } else {
+                    tok.text() == binding
+                }
             })
     })
+}
+
+/// Whether the closure logs the error it was given, by name: `|_|` and a log that never cites
+/// the parameter are milestones (`warn!("retrying")`), not the same error reported twice.
+fn closure_logs_its_param(closure: &ast::ClosureExpr) -> bool {
+    let Some(param) = closure_param(closure) else {
+        return false;
+    };
+    closure
+        .syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .any(|expr| as_log_macro(&expr).is_some_and(|mac| macro_names(&mac, &param)))
 }
 
 /// The binding an expression starts from: `e` in `e`, `e.into()` and `e.to_string()`.
@@ -1207,11 +1221,7 @@ fn log_and_propagate(cx: &mut Findings<'_>, root: &SyntaxNode) {
         else {
             continue;
         };
-        let logs = closure.body().is_some_and(|body| {
-            body.syntax()
-                .descendants()
-                .any(|node| ast::Expr::cast(node).is_some_and(|expr| as_log_macro(&expr).is_some()))
-        });
+        let logs = closure_logs_its_param(&closure);
         let hands_back = match name.text() {
             "inspect_err" => true,
             "map_err" => map_err_returns_argument(&closure),

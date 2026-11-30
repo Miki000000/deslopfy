@@ -1,8 +1,8 @@
 //@ rules: log-and-propagate
 //@ file: src/store.rs
 fn config() -> Result<(), Failure> {
-    read().inspect_err(|_| warn!("could not read the config"))?; //~ log-and-propagate: logs the error and the code then propagates
-    read().inspect_err(|err| error!("read failed: {err}"))?; //~ log-and-propagate
+    read().inspect_err(|err| error!("read failed: {err}"))?; //~ log-and-propagate: logs the error and the code then propagates
+    read().inspect_err(|err| error!("read failed: {}", err))?; //~ log-and-propagate
     read().map_err(|e| { error!("failed: {e}"); e })?; //~ log-and-propagate
     Ok(())
 }
@@ -24,6 +24,15 @@ fn blocks(input: &str) -> Result<(), Failure> {
 }
 
 //@ file: src/clean.rs
+fn milestones() -> Result<(), Failure> {
+    read().inspect_err(|_| warn!("could not read the config"))?;
+    read().inspect_err(|e| warn!("retrying"))?;
+    read().inspect_err(|e| debug!("fetch failed: {e}"))?;
+    read().inspect_err(|e| error!("e-mail rejected"))?;
+    read().map_err(|e| { trace!("{e}"); e })?;
+    Ok(())
+}
+
 fn transforms() -> Result<(), Failure> {
     read().map_err(|e| { error!("failed: {e}"); Failure::Read })?;
     read().map_err(|e| Failure::from(e))?;

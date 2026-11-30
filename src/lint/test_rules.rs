@@ -685,7 +685,7 @@ fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
 }
 
 /// The names written inside `{..}` placeholders of a format string (`{unique}`, `{n:>3}`).
-fn placeholders(text: &str) -> Vec<String> {
+pub fn placeholders(text: &str) -> Vec<String> {
     text.split('{')
         .skip(1)
         .filter_map(|rest| rest.split(['}', ':']).next())
