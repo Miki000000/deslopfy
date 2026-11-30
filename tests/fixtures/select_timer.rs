@@ -5,6 +5,7 @@ use tokio::time;
 use tokio::time::{interval, sleep, sleep_until, timeout, Duration};
 
 async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline: Instant) {
+    let (due, hold_ends, settle): (Option<Instant>, Option<Instant>, Settle) = state();
     loop {
         tokio::select! {
             _ = sleep(Duration::from_secs(5)) => {} //~ select-timer-reset
@@ -20,6 +21,18 @@ async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline
         }
         tokio::select! {
             _ = sleep_until(deadline) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(settle.due.unwrap_or_else(Instant::now).into()) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(hold_ends.unwrap_or(Instant::now())) => {}
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {

@@ -25,6 +25,7 @@ const NOTIFICATIONS: [&str; 5] = [
     "interrupt",
     "backed_off",
 ];
+const FALLBACKS: [&str; 3] = ["unwrap_or_else", "unwrap_or", "map_or"];
 const REQUEST_SUFFIX: &str = "_requested";
 const NOT_CANCEL_SAFE: [&str; 7] = [
     "read_exact",
@@ -154,6 +155,7 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&Crat
                 name.syntax()
                     .parent()
                     .is_some_and(|parent| parent.kind() != SyntaxKind::FIELD_EXPR)
+                    && !in_fallback(name.syntax())
             })
             .any(|name| {
                 name.text() == "now" || facts.is_some_and(|known| known.reads_clock(name.text()))
@@ -181,6 +183,24 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&Crat
             .text_range()
             .contains_range(init.syntax().text_range())
             && reads_clock(init.syntax())
+    })
+}
+
+/// Whether a node sits in the default of `unwrap_or_else`, `unwrap_or` or `map_or`: a clock
+/// read there only stands in for a missing stored deadline.
+fn in_fallback(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|args| {
+        let Some(list) = ast::ArgList::cast(args) else {
+            return false;
+        };
+        let Some(call) = list.syntax().parent().and_then(ast::MethodCallExpr::cast) else {
+            return false;
+        };
+        let default = list.args().next();
+        call.name_ref()
+            .is_some_and(|name| FALLBACKS.contains(&name.text()))
+            && default
+                .is_some_and(|arg| arg.syntax().text_range().contains_range(node.text_range()))
     })
 }
 
