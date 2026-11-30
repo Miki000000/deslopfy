@@ -19,8 +19,38 @@ struct Spare;
 pub(crate) fn crate_wide() {}
 
 struct Holder {
-    #[allow(dead_code)] //~ silenced-dead-code: dead item
+    #[allow(dead_code)] //~ silenced-dead-code: field `unread` is never read
     unread: u8,
+    #[allow(dead_code)] //~ silenced-dead-code: if field `kept` is read it suppresses nothing
+    kept: u8,
+}
+
+impl Holder {
+    fn new(config: &Config) -> Self {
+        Self {
+            unread: config.value(),
+            kept: config.other(),
+        }
+    }
+
+    fn show(&self) -> u8 {
+        self.kept
+    }
+}
+
+struct Payment {
+    #[allow(dead_code)] //~ silenced-dead-code: field `api_key` is never read
+    api_key: Secret,
+}
+
+impl Payment {
+    fn new(config: &Config) -> Self {
+        let mut made = Self {
+            api_key: config.secret_key().clone(),
+        };
+        made.api_key = config.secret_key().clone();
+        made
+    }
 }
 
 #[allow(dead_code)] //~ silenced-dead-code: used in production code

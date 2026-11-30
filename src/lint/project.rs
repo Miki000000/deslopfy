@@ -149,6 +149,9 @@ pub struct CrateFacts {
     /// so an item can be told dead (named nowhere) from used only by tests.
     pub(crate) prod_refs: BTreeSet<String>,
     pub(crate) test_refs: BTreeSet<String>,
+    /// Field names read somewhere: `x.name` not being assigned, or named in a pattern. A field
+    /// only written in a struct literal or by `=` is never read.
+    pub(crate) field_reads: BTreeSet<String>,
     /// Modules declared `pub mod name`, and whether the crate has a `src/lib.rs`, to tell an item
     /// reachable from outside from one only the crate itself can see.
     pub(crate) pub_modules: BTreeSet<String>,
@@ -519,6 +522,30 @@ const STD_MACROS: [&str; 33] = [
     "module_path",
 ];
 
+/// The fields that are read somewhere, as `x.name` or in a pattern.
+fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
+    for access in root.descendants().filter_map(ast::FieldExpr::cast) {
+        let assigned = access
+            .syntax()
+            .parent()
+            .and_then(ast::BinExpr::cast)
+            .is_some_and(|assign| {
+                assign.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+                    && assign
+                        .lhs()
+                        .is_some_and(|target| target.syntax() == access.syntax())
+            });
+        if let (false, Some(name)) = (assigned, access.name_ref()) {
+            facts.field_reads.extend([name.text().to_owned()]);
+        }
+    }
+    for pattern in root.descendants().filter_map(ast::RecordPatField::cast) {
+        if let Some(name) = pattern.field_name() {
+            facts.field_reads.extend([name.to_string()]);
+        }
+    }
+}
+
 /// Which names production and test code mention, and which modules are `pub`.
 fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
     let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
@@ -552,6 +579,7 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             .filter_map(ast::MacroRules::cast)
             .filter_map(|defined| Some(defined.name()?.text().to_owned())),
     );
+    record_field_reads(facts, root);
     for name in root.descendants().filter_map(ast::NameRef::cast) {
         let mentioned = name.text().to_owned();
         if in_tests_dir || super::attrs::in_test(name.syntax()) {

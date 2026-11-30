@@ -240,6 +240,9 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
         );
     }
     let facts = file.facts;
+    if target.kind() == SyntaxKind::RECORD_FIELD {
+        return field_message(known, lint, facts);
+    }
     let is_method = target
         .ancestors()
         .skip(1)
@@ -271,6 +274,17 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
         );
     }
     format!("dead item: wire `{known}` up or delete it instead of silencing `{lint}`")
+}
+
+/// For a field, what counts as use is a read: a struct literal that fills it and an assignment
+/// to it do not make rustc stop saying it is never read.
+fn field_message(name: &str, lint: &str, facts: Option<&CrateFacts>) -> String {
+    if facts.is_some_and(|known| known.field_reads.contains(name)) {
+        return format!(
+            "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+        );
+    }
+    format!("field `{name}` is never read and the allow hides that; read it or delete it")
 }
 
 /// A `#[macro_use] extern crate` while some macro is called without a path and is neither
