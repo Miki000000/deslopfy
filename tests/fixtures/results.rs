@@ -144,10 +144,10 @@ fn collected(it: Vec<u8>, x: Thing) {
     drop(turbo); //~ drop-call-result
 }
 
-//@ file: src/bevy.rs
+//@ file: src/lookups.rs
 fn system(query: Query<&mut Transform>, mut other: Query<(Entity, &Health)>, store: Store) {
-    let Ok(transform) = query.single() else { return };
-    let Ok(mut health) = other.get_mut(entity) else {
+    let Ok(transform) = query.single() else { return }; //~ swallowed-error
+    let Ok(mut health) = other.get_mut(entity) else { //~ swallowed-error
         return;
     };
     let Ok(value) = store.single() else { return }; //~ swallowed-error

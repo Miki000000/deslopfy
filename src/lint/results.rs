@@ -124,7 +124,7 @@ pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
     } else {
         ChannelSends::Ignored
     };
-    swallowed_errors(cx, root, uses);
+    swallowed_errors(cx, root);
     log_without_cause(cx, root);
     if let Some(facts) = file.file_facts().facts {
         dropped_results(cx, root, uses, facts, sends);
@@ -1073,89 +1073,19 @@ fn ignores_error(pat: Option<&ast::Pat>, variant: &str) -> bool {
     }
 }
 
-/// `query.single()`/`query.get_mut(entity)` on a parameter typed `Query<..>` (Bevy): the
-/// `Err` only says the entity is absent this frame, and the ECS docs write the early return.
-fn is_query_lookup(expr: &ast::Expr, uses: &Uses) -> bool {
-    let ast::Expr::MethodCallExpr(call) = peel(expr.clone()) else {
-        return false;
-    };
-    let Some(ast::Expr::PathExpr(receiver)) = call.receiver() else {
-        return false;
-    };
-    let Some(name) = receiver.path().and_then(|path| path.as_single_name_ref()) else {
-        return false;
-    };
-    let looks_up = call
-        .name_ref()
-        .is_some_and(|method| QUERY_LOOKUPS.contains(&method.text()));
-    let Some(function) = call
-        .syntax()
-        .ancestors()
-        .find_map(ast::Fn::cast)
-        .filter(|_| looks_up)
-    else {
-        return false;
-    };
-    function
-        .param_list()
-        .into_iter()
-        .flat_map(|list| list.params())
-        .filter(|param| {
-            matches!(param.pat(), Some(ast::Pat::IdentPat(ident))
-                if ident.name().is_some_and(|param_name| param_name.text() == name.text()))
-        })
-        .filter_map(|param| param.ty())
-        .any(|ty| is_bevy_query(&ty, uses))
-}
-
-/// The methods of Bevy's `Query` that fail only because the entity is absent or not unique.
-const QUERY_LOOKUPS: [&str; 8] = [
-    "single",
-    "single_mut",
-    "get",
-    "get_mut",
-    "get_many",
-    "get_many_mut",
-    "get_single",
-    "get_single_mut",
-];
-
-/// A type that is `Query<..>`, unless an import shows it is some other crate's (sqlx's).
-fn is_bevy_query(ty: &ast::Type, uses: &Uses) -> bool {
-    ty.syntax()
-        .descendants()
-        .filter_map(ast::Path::cast)
-        .filter(|path| {
-            path.segment()
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| name.text() == "Query")
-        })
-        .any(|path| {
-            uses.resolve(&path).is_none_or(|full| {
-                full.len() < 2 || full.first().is_some_and(|root| root.starts_with("bevy"))
-            })
-        })
-}
-
 const SWALLOW_MSG: &str = "this discards the error, so the failure goes unnoticed and its diagnosis is lost; log it, propagate it with `?`, or say in a `lint-allow` why it cannot matter";
 
-fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
-    swallowed_arms(cx, root, uses);
-    swallowed_let_elses(cx, root, uses);
-    swallowed_if_lets(cx, root, uses);
+fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    swallowed_arms(cx, root);
+    swallowed_let_elses(cx, root);
+    swallowed_if_lets(cx, root);
 }
 
-fn swallowed_arms(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+fn swallowed_arms(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for arm in root.descendants().filter_map(ast::MatchArm::cast) {
         let body = arm.expr().and_then(|body| trivial(&body));
-        let scrutinee = arm
-            .syntax()
-            .ancestors()
-            .find_map(ast::MatchExpr::cast)
-            .and_then(|matched| matched.expr());
         if ignores_error(arm.pat().as_ref(), "Err")
             && body.is_some_and(|kind| ARM_BODIES.contains(&kind))
-            && !scrutinee.is_some_and(|value| is_query_lookup(&value, uses))
             && !cx.in_test(arm.syntax())
         {
             cx.at(start(arm.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
@@ -1163,7 +1093,7 @@ fn swallowed_arms(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     }
 }
 
-fn swallowed_let_elses(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+fn swallowed_let_elses(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for binding in root.descendants().filter_map(ast::LetStmt::cast) {
         let body = binding
             .let_else()
@@ -1171,9 +1101,6 @@ fn swallowed_let_elses(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             .and_then(|block| trivial(&ast::Expr::BlockExpr(block)));
         if ignores_error(binding.pat().as_ref(), "Ok")
             && body.is_some_and(|kind| LET_ELSE_BODIES.contains(&kind))
-            && !binding
-                .initializer()
-                .is_some_and(|value| is_query_lookup(&value, uses))
             && !cx.in_test(binding.syntax())
         {
             cx.at(start(binding.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
@@ -1181,7 +1108,7 @@ fn swallowed_let_elses(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     }
 }
 
-fn swallowed_if_lets(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+fn swallowed_if_lets(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for branch in root.descendants().filter_map(ast::IfExpr::cast) {
         let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
             continue;
@@ -1191,9 +1118,6 @@ fn swallowed_if_lets(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             .and_then(|block| trivial(&ast::Expr::BlockExpr(block)));
         if ignores_error(test.pat().as_ref(), "Err")
             && body.is_some_and(|kind| IF_LET_BODIES.contains(&kind))
-            && !test
-                .expr()
-                .is_some_and(|value| is_query_lookup(&value, uses))
             && !cx.in_test(branch.syntax())
         {
             cx.at(start(branch.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
