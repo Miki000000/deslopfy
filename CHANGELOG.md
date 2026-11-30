@@ -9,6 +9,7 @@
 - A `lint-allow` reason needs two distinct words that are not the rule's name (`drop-call-result drop-call-result drop-call-result` is rejected).
 
 ### Added
+- The arms of a `macro_rules!` are linted: each is rebuilt as a function body (`$name` as `name`, `$crate` as `crate`, a repetition written once, the `use` items around the macro in scope) and read by the rules on errors and results, `sql-format`, `secret-in-debug`, the `select!` rules and the test rules; findings point into the macro. Arms that build a pattern or a type, and macros of test code, are skipped; naming, comment and dead-code rules do not run on them.
 - `--format json` prints one JSON document: `findings` (`path`, `line`, `column`, `rule`, `message`), `stale_baseline` and `files`.
 - `--changed-since <rev>` reports only findings on lines added or changed since a git revision (working tree included; untracked files count as new), so a pull request is held to the rules on its own lines.
 - `comment-without-why` knows the reason words of Portuguese and Spanish (`porque`, `pois`, `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`) without `extra-why-words`.

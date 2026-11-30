@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use ra_ap_syntax::ast::{self, AstNode as _};
 use ra_ap_syntax::{Edition, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
 use crate::check::{Check, SourceFile};
@@ -231,6 +232,30 @@ impl Check for Builtin {
         dupes::check(out, root, file.path(), file.file_facts());
         test_rules::check(out, root, uses, file.file_facts());
         collections::check(out, root);
+        macro_bodies(out, file);
+    }
+}
+
+/// The code a `macro_rules!` writes is invisible to the parser, so the rules that judge
+/// expressions run again on each arm rebuilt as a function body. Rules on comments, names and
+/// whole items already see the macro's tokens or would read metavariables as names, so they
+/// are left out; macros of test code are skipped like the test code itself.
+fn macro_bodies(out: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let (root, options) = (file.tree(), file.options());
+    for rules in root.descendants().filter_map(ast::MacroRules::cast) {
+        if out.in_test(rules.syntax()) {
+            continue;
+        }
+        for arm in macros::macro_arms(&rules) {
+            out.remap = Some(arm.offsets());
+            let uses = &Uses::new(&arm.root);
+            results::check(out, &arm.root, uses, file.file_facts(), file.path());
+            results::generic_error_messages(out, &arm.root, &options.extra_generic_words);
+            security::check(out, &arm.root, &options.extra_field_words);
+            select_timer::check(out, &arm.root, uses, file.file_facts().facts);
+            test_rules::check(out, &arm.root, uses, file.file_facts());
+            out.remap = None;
+        }
     }
 }
 
@@ -272,6 +297,8 @@ pub struct Findings<'a> {
     allows: BTreeSet<(usize, &'static str, bool)>,
     test_file: bool,
     rules: &'a Rules<'a>,
+    /// Set while rules read a rebuilt macro body, whose offsets are not the file's.
+    remap: Option<macros::OffsetMap>,
 }
 
 impl<'a> Findings<'a> {
@@ -286,6 +313,7 @@ impl<'a> Findings<'a> {
             allows: BTreeSet::new(),
             test_file: false,
             rules,
+            remap: None,
         }
     }
 
@@ -351,6 +379,10 @@ impl<'a> Findings<'a> {
     }
 
     pub(crate) fn at(&mut self, offset: usize, rule: &'static str, msg: String) {
+        let offset = self
+            .remap
+            .as_ref()
+            .map_or(offset, |offsets| offsets.map(offset));
         let line = self.line_of(offset);
         let start = self.line_starts.get(line - 1).copied().unwrap_or_default();
         let column = self

@@ -31,7 +31,7 @@ cargo deslopfy rules           # every rule with tier, on/off in this config, a 
 cargo deslopfy baseline        # record current counts in deslopfy-baseline.toml
 ```
 
-Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in M file(s)`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on. A file that does not parse (as edition 2024, or 2021 for older code) gets a warning on stderr naming its first syntax error. Files are linted on all cores.
+Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in M file(s)`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on. A file that does not parse (as edition 2024, or 2021 for older code) gets a warning on stderr naming its first syntax error. Files are linted on all cores. The arms of `macro_rules!` are linted too, for the rules on errors and results, SQL, secrets, `select!` and tests.
 
 Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every workspace member (`cargo metadata`), skipping `target/`. `src/` is one crate (library and binaries together, `src/bin/*` roots of their own); each file in `tests/`, `benches/`, `examples/` is its own crate. Files under `tests/` count as test code. Limits: `#[path]` and manifest target paths outside those directories are not followed.
 
