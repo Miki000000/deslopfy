@@ -141,6 +141,9 @@ pub struct CrateFacts {
     /// some definition of that name and arity declares a `Result` in its return type.
     pub(crate) method_returns: BTreeMap<(String, usize), bool>,
     pub(crate) function_returns: BTreeMap<(String, usize), bool>,
+    /// Same keys, true only when every definition declares a `Result`.
+    every_method_returns: BTreeMap<(String, usize), bool>,
+    every_function_returns: BTreeMap<(String, usize), bool>,
     /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
     /// from one is computed afresh on every call.
     pub(crate) clock_fns: BTreeMap<String, usize>,
@@ -272,6 +275,24 @@ impl CrateFacts {
     #[must_use]
     pub fn method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
         self.method_returns.get(&(name.to_owned(), arity)).copied()
+    }
+
+    /// Like [`CrateFacts::function_returns_result`], but `Some(true)` only when every
+    /// definition of that name and arity declares a `Result`, so a call cannot mean one that
+    /// does not.
+    #[must_use]
+    pub fn every_function_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.every_function_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
+    }
+
+    /// [`CrateFacts::every_function_returns_result`] for methods (`self` not counted in `arity`).
+    #[must_use]
+    pub fn every_method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.every_method_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
     }
 
     /// How many functions and methods of the crate are called `name`: a call by a name that
@@ -840,6 +861,25 @@ fn record_values(facts: &mut CrateFacts, root: &SyntaxNode) {
     }
 }
 
+/// Notes whether a function or method of this name and arity returns a `Result`, both for
+/// "some definition does" and "every definition does".
+fn record_returns(
+    facts: &mut CrateFacts,
+    (name, arity): (&str, usize),
+    is_method: bool,
+    returns_result: bool,
+) {
+    let (some, every) = if is_method {
+        (&mut facts.method_returns, &mut facts.every_method_returns)
+    } else {
+        (
+            &mut facts.function_returns,
+            &mut facts.every_function_returns,
+        )
+    };
+    *some.entry((name.to_owned(), arity)).or_default() |= returns_result;
+    *every.entry((name.to_owned(), arity)).or_insert(true) &= returns_result;
+}
 /// What callers can see of a function: its name, arity, bool parameters and whether it returns
 /// a `Result`.
 fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
@@ -862,12 +902,7 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
                 .filter_map(ast::NameRef::cast)
                 .any(|segment| segment.text() == "Result")
         });
-    let returns = if is_method {
-        &mut facts.method_returns
-    } else {
-        &mut facts.function_returns
-    };
-    *returns.entry((fn_name.clone(), arity)).or_default() |= returns_result;
+    record_returns(facts, (&fn_name, arity), is_method, returns_result);
     if !is_method
         && let Some(owner) = enclosing_type(function.syntax())
         && let Some(wrapped) = function
@@ -1079,6 +1114,50 @@ fn record_function(
 #[cfg(test)]
 mod tests {
     use super::{Location, Project, SourceRef};
+
+    #[test]
+    fn every_definition_must_return_a_result() {
+        let location = Location::in_package("pkg", "src/lib.rs");
+        let text = "fn a() -> Result<(), E> { Ok(()) }\nfn a(x: u8) {}\nfn b() -> Result<(), E> { Ok(()) }\nmod m { fn b() -> Result<(), E> { Ok(()) } }\nstruct S;\nimpl S { fn go(&self) -> Result<(), E> { Ok(()) } }\nimpl T { fn go(&self) {} }\nimpl S { fn run(&self) -> Result<(), E> { Ok(()) } }\n";
+        let source = SourceRef {
+            path: "src/lib.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        let facts = project.file(&location).facts.expect("crate facts");
+        assert_eq!(
+            facts.every_function_returns_result("a", 0),
+            Some(true),
+            "one definition"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("a", 1),
+            Some(false),
+            "no Result"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("b", 0),
+            Some(true),
+            "both return one"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("c", 0),
+            None,
+            "undefined"
+        );
+        assert_eq!(
+            facts.every_method_returns_result("go", 0),
+            Some(false),
+            "one does not"
+        );
+        assert_eq!(
+            facts.every_method_returns_result("run", 0),
+            Some(true),
+            "its only one does"
+        );
+    }
 
     #[test]
     fn macros_that_can_fail_a_test_are_known() {
