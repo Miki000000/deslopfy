@@ -5,6 +5,7 @@ comment-without-why = "on"
 partial-cmp-unwrap = "on"
 silenced-dead-code = "on"
 step-comment = "on"
+duplicate-fn-body = "on"
 
 [paths]
 # fixtures are snippets that violate rules on purpose

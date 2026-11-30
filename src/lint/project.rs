@@ -149,6 +149,8 @@ pub struct CrateFacts {
     /// so an item can be told dead (named nowhere) from used only by tests.
     pub(crate) prod_refs: BTreeSet<String>,
     pub(crate) test_refs: BTreeSet<String>,
+    /// Every function body of the crate by its normalized form, for `duplicate-fn-body`.
+    pub(crate) dup_sites: BTreeMap<String, Vec<super::dupes::Site>>,
     /// Field names read somewhere: `x.name` not being assigned, or named in a pattern. A field
     /// only written in a struct literal or by `=` is never read.
     pub(crate) field_reads: BTreeSet<String>,
@@ -478,6 +480,7 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
     record_visibility(facts, file, root);
+    super::dupes::record(facts, file.path, file.text, root);
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);

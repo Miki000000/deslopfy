@@ -5,6 +5,7 @@ use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasGenericArgs as _
 
 use super::Findings;
 use super::attrs;
+use super::hygiene::has_phrase;
 use super::paths::Uses;
 
 const FLATTENED: &str = "flattened-error";
@@ -129,12 +130,6 @@ fn is_text_error(ty: &ast::Type, uses: &Uses) -> bool {
     }
 }
 
-fn has_run(tokens: &[String], run: &[&str]) -> bool {
-    tokens
-        .windows(run.len())
-        .any(|window| window.iter().zip(run).all(|(token, want)| token == want))
-}
-
 /// `|e| e.to_string()`, or any macro in the body that formats `e` into its literal:
 /// `format!("{e}")`, `eyre!("{}", e)`, `anyhow!("x {cause}", cause = e)`.
 fn stringifies_param(closure: &ast::ClosureExpr) -> bool {
@@ -148,7 +143,7 @@ fn stringifies_param(closure: &ast::ClosureExpr) -> bool {
     let Some(name) = param.name().map(|name| name.text().to_owned()) else {
         return false;
     };
-    has_run(
+    has_phrase(
         &attrs::tokens(body.syntax()),
         &[&name, ".", "to_string", "(", ")"],
     ) || body

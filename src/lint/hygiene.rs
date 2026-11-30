@@ -97,7 +97,7 @@ fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
 }
 
-fn has_phrase(text: &[String], phrase: &[&str]) -> bool {
+pub fn has_phrase(text: &[String], phrase: &[&str]) -> bool {
     text.windows(phrase.len())
         .any(|window| window.iter().zip(phrase).all(|(word, want)| word == want))
 }
