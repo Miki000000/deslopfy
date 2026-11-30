@@ -580,6 +580,19 @@ fn has_debug_label(format: &str) -> bool {
     })
 }
 
+/// Inside an `if`, a `match` arm or a `let .. else`: the code chose to print, as for a
+/// `--print-config` flag or a failure report, so a bare Debug dump there is output on purpose.
+fn in_branch(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .take_while(|ancestor| ancestor.kind() != SyntaxKind::FN)
+        .any(|ancestor| {
+            matches!(
+                ancestor.kind(),
+                SyntaxKind::IF_EXPR | SyntaxKind::MATCH_ARM | SyntaxKind::LET_ELSE
+            )
+        })
+}
+
 /// A print that is a marker (`here`), a labelled debug line, or only a Debug dump: output only
 /// its author wanted while working on the code, left in production.
 fn debug_prints(cx: &mut Findings<'_>, root: &SyntaxNode) {
@@ -604,9 +617,8 @@ fn debug_prints(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .unwrap_or_else(|| format.text().len());
         let text = format.text().get(open..close.max(open)).unwrap_or_default();
         let marker = HERE_MARKERS.contains(&text.trim().to_lowercase().as_str());
-        if (marker || has_debug_label(text) || is_bare_debug_dump(text))
-            && !cx.in_test(mac.syntax())
-        {
+        let dump = is_bare_debug_dump(text) && !in_branch(mac.syntax());
+        if (marker || has_debug_label(text) || dump) && !cx.in_test(mac.syntax()) {
             cx.at(
                 start(mac.syntax()),
                 DEBUG_PRINT_RULE,

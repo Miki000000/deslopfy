@@ -14,6 +14,29 @@ fn main() {
     println!("{x:#?}"); //~ debug-print-leftover
 }
 
+//@ file: src/branches.rs
+fn branches(args: Args, config: Config) {
+    if args.print_config {
+        println!("{:#?}", config);
+    }
+    if let Err(e) = run() {
+        eprintln!("{e:?}");
+        exit(1);
+    }
+    match mode {
+        Mode::Dump => println!("{config:?}"),
+        Mode::Quiet => {}
+    }
+    let Some(v) = value else {
+        eprintln!("{:?}", config);
+        return;
+    };
+    if verbose {
+        println!("here"); //~ debug-print-leftover
+        println!("DEBUG: {}", v); //~ debug-print-leftover
+    }
+}
+
 //@ file: src/clean.rs
 fn shown() {
     print!(">>> ");
