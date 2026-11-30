@@ -36,6 +36,23 @@ mod tests {
             std::fs::write(file, text).expect("project file is writable");
         }
 
+        fn git(&self, args: &[&str]) {
+            let status = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&self.dir)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        }
+
         fn run(&self, args: &[&str]) -> Output {
             Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
                 .args(args)
@@ -540,31 +557,54 @@ mod tests {
         assert_eq!(output.status.code(), Some(2), "usage error");
     }
 
+    /// A committed project with one finding-free file, and a `git` that runs in it.
+    fn committed(name: &str, config: &[&str]) -> Project {
+        let project = Project::new(name, &[("src/lib.rs", "pub fn first() {}\n")]);
+        project.git(&["init", "--quiet"]);
+        for setting in config {
+            project.git(&["config", setting, "true"]);
+        }
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "base"]);
+        project
+    }
+
+    #[test]
+    fn changed_since_sees_a_path_git_would_quote() {
+        let project = committed("accented", &[]);
+        project.write("src/ação/mod.rs", "// TODO: untracked\n");
+        project.git(&["add", "."]);
+        let output = project.run(&["--changed-since", "HEAD"]);
+        assert!(
+            stdout(&output).contains("src/ação/mod.rs:1:"),
+            "a non-ASCII path is matched: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn changed_since_ignores_the_users_diff_prefix_settings() {
+        for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
+            let project = committed(&setting.replace('.', "_"), &[setting]);
+            project.write("src/lib.rs", "pub fn first() {}\n// TODO: new\n");
+            let output = project.run(&["--changed-since", "HEAD"]);
+            assert!(
+                stdout(&output).contains("src/lib.rs:2:"),
+                "{setting} does not hide a changed tracked file: {}",
+                stdout(&output)
+            );
+        }
+    }
+
     #[test]
     fn changed_since_reports_only_lines_the_change_touched() {
         let project = Project::new(
             "changed",
             &[("src/lib.rs", "pub fn first() {\n    // TODO: old\n}\n")],
         );
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&project.dir)
-                .status()
-                .expect("git runs");
-            assert!(status.success(), "git {args:?}");
-        };
-        git(&["init", "--quiet"]);
-        git(&["add", "."]);
-        git(&["commit", "--quiet", "-m", "base"]);
+        project.git(&["init", "--quiet"]);
+        project.git(&["add", "."]);
+        project.git(&["commit", "--quiet", "-m", "base"]);
         project.write(
             "src/lib.rs",
             "pub fn first() {\n    // TODO: old\n    // TODO: new\n}\n",

@@ -23,7 +23,9 @@ enum Lines {
 
 impl Changed {
     /// Reads `git diff <rev>` (the working tree, staged or not, against `rev`) and the untracked
-    /// files of the workspace at `root`.
+    /// files of the workspace at `root`. Every option the parse depends on is passed, so the
+    /// user's git config (`diff.noprefix`, `diff.mnemonicPrefix`, `core.quotePath`) cannot
+    /// make a changed file look unchanged.
     pub fn since(root: &Path, rev: &str) -> Result<Self, Error> {
         let diff = git(
             root,
@@ -33,13 +35,16 @@ impl Changed {
                 "--unified=0",
                 "--no-color",
                 "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 rev,
                 "--",
             ],
         )?;
         let mut changed = Self::from_diff(&diff);
-        for untracked in git(root, &["ls-files", "--others", "--exclude-standard"])?.lines() {
-            drop(changed.files.insert(untracked.to_owned(), Lines::All));
+        let untracked = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+        for path in untracked.split('\0').filter(|path| !path.is_empty()) {
+            drop(changed.files.insert(path.to_owned(), Lines::All));
         }
         Ok(changed)
     }
@@ -50,7 +55,7 @@ impl Changed {
         let mut current: Option<String> = None;
         for line in diff.lines() {
             if let Some(path) = line.strip_prefix("+++ ") {
-                current = path.strip_prefix("b/").map(str::to_owned);
+                current = unquote(path).strip_prefix("b/").map(str::to_owned);
                 continue;
             }
             let (Some(path), Some(hunk)) = (&current, line.strip_prefix("@@ ")) else {
@@ -81,6 +86,51 @@ impl Changed {
     }
 }
 
+/// A path as git prints it: as is, or in double quotes with C escapes when it holds a byte
+/// git will not print raw (a tab, a quote, or any non-ASCII byte without `core.quotePath=false`).
+fn unquote(path: &str) -> String {
+    let Some(inner) = path
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return path.to_owned();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes().peekable();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        let Some(escaped) = chars.next() else {
+            break;
+        };
+        let decoded = match escaped {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'a' => b'\x07',
+            b'b' => b'\x08',
+            b'f' => b'\x0c',
+            b'v' => b'\x0b',
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                for _ in 0..2 {
+                    if let Some(digit) = chars.next_if(|next| (b'0'..=b'7').contains(next)) {
+                        value = value * OCTAL + u32::from(digit - b'0');
+                    }
+                }
+                u8::try_from(value).unwrap_or(b'?')
+            }
+            other => other,
+        };
+        bytes.push(decoded);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+const OCTAL: u32 = 8;
+
 /// `-a,b +c,d @@ ...` to the inclusive range `c..=c+d-1`; `None` when the hunk only deletes.
 fn new_side(hunk: &str) -> Option<(usize, usize)> {
     let added = hunk
@@ -95,6 +145,7 @@ fn new_side(hunk: &str) -> Option<(usize, usize)> {
 
 fn git(root: &Path, args: &[&str]) -> Result<String, Error> {
     let output = Command::new("git")
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .current_dir(root)
         .output()
@@ -115,7 +166,22 @@ fn git(root: &Path, args: &[&str]) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::Changed;
+    use super::{Changed, unquote};
+
+    #[test]
+    fn quoted_paths_are_decoded() {
+        assert_eq!(
+            unquote("\"b/src/a\\303\\247\\303\\243o/mod.rs\""),
+            "b/src/ação/mod.rs",
+            "octal bytes are UTF-8"
+        );
+        assert_eq!(unquote("\"b/a\\tb\\\"c\""), "b/a\tb\"c", "C escapes");
+        assert_eq!(
+            unquote("b/plain.rs"),
+            "b/plain.rs",
+            "an unquoted path is kept"
+        );
+    }
 
     #[test]
     fn hunks_give_the_new_lines_and_deletions_give_none() {
