@@ -42,3 +42,80 @@ fn waits_for_the_event() {
     tx.send(1).unwrap();
     assert_eq!(rx.recv().unwrap(), 1, "received");
 }
+
+//@ file: src/paused.rs
+use std::time::Duration;
+use tokio::time::{self, sleep};
+
+#[tokio::test(start_paused = true)]
+async fn paused_by_attribute() {
+    sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn paused_by_call() {
+    time::pause();
+    sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn pause_comes_too_late() {
+    sleep(Duration::from_secs(1)).await; //~ sleep-in-test
+    time::pause();
+}
+
+//@ file: src/simulated.rs
+use std::time::Duration;
+use tokio::time::sleep;
+
+#[tokio::test]
+async fn slow_handler() {
+    let handler = service_fn(|_req| async {
+        sleep(Duration::from_secs(1)).await;
+    });
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(1)).await;
+    });
+    std::thread::spawn(|| std::thread::sleep(Duration::from_secs(1)));
+    drop(handler);
+}
+
+#[tokio::test]
+async fn sleep_in_plain_closure() {
+    let wait = || async {
+        sleep(Duration::from_secs(1)).await; //~ sleep-in-test
+    };
+    drop(wait);
+}
+
+//@ file: src/polling.rs
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
+
+#[tokio::test]
+async fn polls_until_ready() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        sleep(Duration::from_millis(50)).await;
+    }
+    loop {
+        if ready() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    loop {
+        sleep(Duration::from_millis(50)).await;
+        if Instant::now() > deadline {
+            panic!("timed out");
+        }
+    }
+}
+
+#[tokio::test]
+async fn loop_without_exit() {
+    for _ in 0..3 {
+        sleep(Duration::from_millis(50)).await; //~ sleep-in-test
+    }
+    assert!(ready(), "ready");
+}

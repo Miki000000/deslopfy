@@ -37,6 +37,7 @@ const SLEEP_MSG: &str = "a fixed sleep is a guess at how long the code needs (sl
 const WIDE_PREFIXES: [&str; 4] = ["assert", "check", "verify", "expect_"];
 const RESULT_EXITS: [&str; 2] = ["ensure", "bail"];
 const SLEEPS: [[&str; 3]; 2] = [["std", "thread", "sleep"], ["tokio", "time", "sleep"]];
+const PAUSE: [&str; 3] = ["tokio", "time", "pause"];
 const QUIET_MACROS: [&str; 12] = [
     "print",
     "println",
@@ -203,10 +204,80 @@ fn sleeps_in_tests(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             continue;
         };
         let full = callee.path().and_then(|path| uses.resolve(&path));
-        if full.is_some_and(|full| SLEEPS.iter().any(|sleep| full == *sleep)) {
+        if full.is_some_and(|full| SLEEPS.iter().any(|sleep| full == *sleep))
+            && !paused(&call, uses)
+            && !simulates_work(&call)
+            && !polls(&call)
+        {
             cx.at(start(call.syntax()), "sleep-in-test", SLEEP_MSG.into());
         }
     }
+}
+
+/// `start_paused = true` on the test, or a `tokio::time::pause()` before the sleep: the clock
+/// is virtual, so the sleep is instant. (shortcut: `start_paused = false` still counts.)
+fn paused(sleep: &ast::CallExpr, uses: &Uses) -> bool {
+    let Some(function) = sleep.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    if attrs::attrs_of(function.syntax())
+        .any(|attr| attrs::tokens_of(&attr).iter().any(|t| t == "start_paused"))
+    {
+        return true;
+    }
+    let before = start(sleep.syntax());
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| start(call.syntax()) < before)
+        .filter_map(|call| {
+            let ast::Expr::PathExpr(callee) = call.expr()? else {
+                return None;
+            };
+            uses.resolve(&callee.path()?)
+        })
+        .any(|full| full == PAUSE)
+}
+
+/// A sleep inside a closure or async block handed to a fake handler or a task: slow work
+/// being simulated, not a guess at how long to wait.
+fn simulates_work(sleep: &ast::CallExpr) -> bool {
+    sleep
+        .syntax()
+        .ancestors()
+        .take_while(|ancestor| ancestor.kind() != SyntaxKind::FN)
+        .filter(is_deferred)
+        .filter_map(|task| {
+            task.parent()
+                .filter(|parent| parent.kind() == SyntaxKind::ARG_LIST)
+        })
+        .filter_map(|args| ast::CallExpr::cast(args.parent()?))
+        .any(|call| {
+            callee_name(&call)
+                .is_some_and(|name| name == "service_fn" || SPAWNS.contains(&name.as_str()))
+        })
+}
+
+/// A sleep in a loop that can leave (`break`, `return`, a `while` condition or a comparison):
+/// the loop waits for the event and the sleep only paces it.
+fn polls(sleep: &ast::CallExpr) -> bool {
+    let Some(looped) = sleep
+        .syntax()
+        .ancestors()
+        .take_while(|ancestor| ancestor.kind() != SyntaxKind::FN)
+        .find(is_loop)
+    else {
+        return false;
+    };
+    looped.kind() == SyntaxKind::WHILE_EXPR
+        || looped.descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::BREAK_EXPR | SyntaxKind::RETURN_EXPR
+            ) || ast::BinExpr::cast(node)
+                .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
+        })
 }
 
 fn start(node: &SyntaxNode) -> usize {
