@@ -1,7 +1,9 @@
 //! Rules that hold for any Rust project: error types and glob imports.
 
 use ra_ap_syntax::SyntaxNode;
-use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasGenericArgs as _, HasName as _};
+use ra_ap_syntax::ast::{
+    self, AstNode as _, HasArgList as _, HasGenericArgs as _, HasName as _, HasVisibility as _,
+};
 
 use super::Findings;
 use super::attrs;
@@ -14,11 +16,13 @@ const OPAQUE: &str = "opaque-error-type";
 const LOGGING: [&str; 9] = [
     "error", "warn", "info", "debug", "trace", "eprintln", "eprint", "println", "print",
 ];
+/// `{e:#}` prints the whole chain of causes, so the text keeps what `map_err` would drop.
+const ALTERNATE_SPEC: &str = ":#}";
 const FIX: &str = "a typed error or your crate's error-report type";
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     error_types(cx, root, uses);
-    flattening_map_err(cx, root);
+    flattening_map_err(cx, root, uses);
     unresolved_globs(cx, uses);
 }
 
@@ -41,42 +45,67 @@ fn unresolved_globs(cx: &mut Findings<'_>, uses: &Uses) {
 }
 
 fn error_types(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
-    for ty in root.descendants().filter_map(ast::PathType::cast) {
-        let Some(path) = ty.path() else { continue };
-        let full = uses.resolve(&path).unwrap_or_default();
-        let is_box = matches!(
-            joined(&full).as_slice(),
-            ["Box"] | ["std" | "alloc", "boxed", "Box"]
-        );
-        if is_box && boxes_std_error(&path, uses) {
-            cx.at(
-                start(ty.syntax()),
-                OPAQUE,
-                format!("`Box<dyn Error>` loses the error's type and context; use {FIX}"),
-            );
-        }
-        let is_result = matches!(
-            joined(&full).as_slice(),
-            ["Result"] | ["std" | "core", "result", "Result"]
-        );
-        let error = type_args(&path).into_iter().nth(1);
-        if is_result
-            && let Some(error) = error
-            && is_text_error(&error, uses)
+    for func in root.descendants().filter_map(ast::Fn::cast) {
+        let is_plain_pub = func
+            .visibility()
+            .is_some_and(|vis| vis.syntax().text() == "pub");
+        let Some(returned) = func
+            .ret_type()
+            .and_then(|ret_type| ret_type.ty())
+            .filter(|_| is_plain_pub)
+        else {
+            continue;
+        };
+        for ty in returned
+            .syntax()
+            .descendants()
+            .filter_map(ast::PathType::cast)
         {
-            cx.at(
-                start(error.syntax()),
-                OPAQUE,
-                format!(
-                    "`Result<_, {}>` carries only a message, so callers cannot match on it or see its source; use {FIX}",
-                    error.syntax().text()
-                ),
+            let Some(path) = ty.path() else { continue };
+            let full = uses.resolve(&path).unwrap_or_default();
+            let is_result = matches!(
+                joined(&full).as_slice(),
+                ["Result"] | ["std" | "core", "result", "Result"]
             );
+            if let Some(error) = type_args(&path).into_iter().nth(1).filter(|_| is_result) {
+                report_error_type(cx, &error, uses);
+            }
         }
     }
 }
 
-fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode) {
+fn report_error_type(cx: &mut Findings<'_>, error: &ast::Type, uses: &Uses) {
+    if is_boxed_std_error(error, uses) {
+        cx.at(
+            start(error.syntax()),
+            OPAQUE,
+            format!("`Box<dyn Error>` loses the error's type and context; use {FIX}"),
+        );
+    } else if is_text_error(error, uses) {
+        cx.at(
+            start(error.syntax()),
+            OPAQUE,
+            format!(
+                "`Result<_, {}>` carries only a message, so callers cannot match on it or see its source; use {FIX}",
+                error.syntax().text()
+            ),
+        );
+    }
+}
+
+fn is_boxed_std_error(ty: &ast::Type, uses: &Uses) -> bool {
+    let Some(path) = ast::PathType::cast(ty.syntax().clone()).and_then(|path_ty| path_ty.path())
+    else {
+        return false;
+    };
+    let full = uses.resolve(&path).unwrap_or_default();
+    matches!(
+        joined(&full).as_slice(),
+        ["Box"] | ["std" | "alloc", "boxed", "Box"]
+    ) && boxes_std_error(&path, uses)
+}
+
+fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
         let Some(name) = call.name_ref().filter(|name| name.text() == "map_err") else {
             continue;
@@ -84,6 +113,7 @@ fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let closure = call.arg_list().and_then(|args| args.args().next());
         if let Some(ast::Expr::ClosureExpr(closure)) = closure
             && stringifies_param(&closure)
+            && !builds_syn_error(&closure, uses)
         {
             cx.at(
                 start(name.syntax()),
@@ -92,6 +122,24 @@ fn flattening_map_err(cx: &mut Findings<'_>, root: &SyntaxNode) {
             );
         }
     }
+}
+
+/// A proc-macro must turn the error into a compiler diagnostic, so a `syn::Error` is no flattening.
+fn builds_syn_error(closure: &ast::ClosureExpr, uses: &Uses) -> bool {
+    closure
+        .syntax()
+        .descendants()
+        .filter_map(ast::PathExpr::cast)
+        .any(|expr| {
+            let full = expr
+                .path()
+                .and_then(|path| uses.resolve(&path))
+                .unwrap_or_default();
+            matches!(
+                joined(&full).as_slice(),
+                ["syn", "Error", "new" | "new_spanned"] | ["Error", "new_spanned"]
+            )
+        })
 }
 
 fn type_args(path: &ast::Path) -> Vec<ast::Type> {
@@ -171,6 +219,9 @@ fn formats_param(mac: &ast::MacroCall, name: &str) -> bool {
     };
     let tokens = attrs::tokens(tree.syntax());
     let literals = || tokens.iter().filter(|tok| tok.contains('"'));
+    if literals().any(|lit| lit.contains(ALTERNATE_SPEC)) {
+        return false;
+    }
     let (inline, with_spec) = (format!("{{{name}}}"), format!("{{{name}:"));
     let captured = literals().any(|lit| lit.contains(&inline) || lit.contains(&with_spec));
     let bare_arg = tokens.iter().enumerate().any(|(index, tok)| {
