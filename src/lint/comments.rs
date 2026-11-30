@@ -420,16 +420,23 @@ const fn is_code_only(kind: SyntaxKind) -> bool {
 
 const STEP_MSG: &str = "this function narrates its steps in numbered comments, which go stale on the first edit; extract each step into a function with a name that says it";
 
-/// The label and number of a `// 1.`, `// 2)`, `// 3:` or `// Passo 4:` comment, unless it points
+/// Words that label a step in the languages comments are written in. "Pass" is not here: `Pass 1`
+/// and `Pass 2` of an algorithm in two phases is not narration, and `Migration 1` is a list of
+/// versions, so a label must be one of these, not any word.
+const STEP_LABELS: [&str; 9] = [
+    "step", "passo", "etapa", "paso", "fase", "phase", "stage", "schritt", "étape",
+];
+
+/// The label and number of a `// 1.`, `// 2)`, `// 3:` or `// Passo 4:` comment (a label from [`STEP_LABELS`]), unless it points
 /// at a spec or an algorithm (`RFC`, `§`, `step 3 of ..`), where the numbering is not the
-/// author's. The label is one word, in any language, and must match along a sequence.
+/// author's. The label must match along a sequence.
 fn step_number(comment: &str) -> Option<(Option<String>, u32)> {
     let text = comment.trim_start_matches('/').trim().to_lowercase();
     if text.contains("rfc") || text.contains('§') {
         return None;
     }
     let (label, numbered) = match text.split_once(char::is_whitespace) {
-        Some((word, rest)) if word.chars().all(char::is_alphabetic) && !word.is_empty() => {
+        Some((word, rest)) if STEP_LABELS.contains(&word) => {
             (Some(word.to_owned()), rest.trim_start())
         }
         _ => (None, text.as_str()),

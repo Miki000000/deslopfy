@@ -61,6 +61,20 @@ fn different_labels() {
     b();
 }
 
+fn migrations() {
+    // Migration 1: introduced in 6.0.0
+    a();
+    // Migration 2: introduced in 7.0.0
+    b();
+}
+
+fn algorithm_passes() {
+    // Pass 1: count the keys
+    a();
+    // Pass 2: place them
+    b();
+}
+
 fn lone_label() {
     // Version 2: the layout changed here
     a();
