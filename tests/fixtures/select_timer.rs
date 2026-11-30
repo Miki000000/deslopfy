@@ -32,6 +32,14 @@ async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
+            _ = sleep_until(next_deadline()) => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(self.deadline()) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
             done = timeout_at(deadline, rx.recv()) => handle(done),
             Some(line) = lines.next_line() => handle(line),
         }
@@ -190,5 +198,20 @@ async fn shutdown_ends_the_loop(mut sock: Socket, mut shutdown: Receiver) {
             r = sock.write_all(&data) => handle(r),
             _ = shutdown.recv() => { log(); break }
         }
+    }
+}
+
+//@ file: src/clock.rs
+fn next_deadline() -> Instant {
+    Instant::now() + DELAY
+}
+
+struct Pump {
+    until: Instant,
+}
+
+impl Pump {
+    fn deadline(&self) -> Instant {
+        self.until
     }
 }

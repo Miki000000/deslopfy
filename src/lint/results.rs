@@ -34,7 +34,19 @@ const PARSERS: [&[&str]; 4] = [
 const FROM_STR: [&str; 2] = ["from_str", "from_str_radix"];
 /// Methods that reshape a `Result` and keep it one, so the call before them is still the source.
 const PASSTHROUGH: [&str; 6] = ["map", "map_err", "and_then", "inspect", "inspect_err", "ok"];
-/// Std-library prefixes whose functions all return `io::Result`.
+/// Free functions of [`IO_MODULES`] that cannot fail: they hand out a handle or a path. Types
+/// of those modules (`BufReader::new`, `io::Error::other`, `OpenOptions::new`) are not free
+/// functions, so they never count.
+const IO_HANDLES: [&str; 7] = [
+    "stdin",
+    "stdout",
+    "stderr",
+    "sink",
+    "empty",
+    "repeat",
+    "simplified",
+];
+/// Modules whose free functions return `io::Result`, but for [`IO_HANDLES`].
 const IO_MODULES: [&[&str]; 4] = [&["std", "fs"], &["std", "io"], &["tokio", "fs"], &["dunce"]];
 /// Builders whose chain ends in a `Result`: `spawn` and `build`.
 const FALLIBLE_BUILDERS: [&[&str]; 3] = [
@@ -470,13 +482,17 @@ fn matched_defaults(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts
 /// (`hint::unreachable_unchecked()`) instead of producing a value.
 const CONSTRUCTORS: [&str; 3] = ["new", "default", "empty"];
 
-/// A value invented on the spot: a literal, a constant or binding, an empty constructor
+/// A value invented on the spot: a literal (`-1` included), a constant or binding, an empty constructor
 /// (`Vec::new()`) or `vec![]`, possibly in a (safe) block of its own.
 fn is_made_up(expr: &ast::Expr) -> bool {
     /// A `[]` token tree holds nothing but its two delimiters.
     const DELIMITERS_ONLY: usize = 2;
     if matches!(expr, ast::Expr::Literal(_) | ast::Expr::PathExpr(_)) {
         return true;
+    }
+    if let ast::Expr::PrefixExpr(negated) = expr {
+        return negated.op_kind() == Some(ast::UnaryOp::Neg)
+            && matches!(negated.expr(), Some(ast::Expr::Literal(_)));
     }
     if let ast::Expr::CallExpr(call) = expr {
         return arg_count(call.arg_list()) == 0
@@ -788,10 +804,9 @@ enum Failure {
 /// The one table of library functions known to return a `Result`, by resolved path.
 fn std_failure(refs: &[&str]) -> Option<Failure> {
     let name = refs.last()?;
-    let io = IO_MODULES
-        .iter()
-        .any(|module| refs.len() > module.len() && refs.starts_with(module))
-        || matches!(refs, [.., "File", "open" | "create" | "create_new"]);
+    let io = IO_MODULES.iter().any(|module| {
+        refs.len() == module.len() + 1 && refs.starts_with(module) && !IO_HANDLES.contains(name)
+    }) || matches!(refs, [.., "File", "open" | "create" | "create_new"]);
     let parses = PARSERS.iter().any(|module| {
         refs.starts_with(module) && (refs.len() == module.len() || name.starts_with("from_"))
     });

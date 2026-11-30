@@ -8,6 +8,7 @@ use super::Findings;
 use super::flow;
 use super::macros::{self, Body, Expansion};
 use super::paths::Uses;
+use super::project::CrateFacts;
 
 const TIMER_RULE: &str = "select-timer-reset";
 const CANCEL_RULE: &str = "select-cancel-unsafe";
@@ -25,7 +26,7 @@ const NOT_CANCEL_SAFE: [&str; 7] = [
     "write_all_buf",
 ];
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: Option<&CrateFacts>) {
     for mac in root.descendants().filter_map(ast::MacroCall::cast) {
         let name = mac
             .path()
@@ -46,7 +47,8 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
                     .enumerate()
                     .all(|(other, handler)| other == index || leaves(handler));
             for node in future.syntax().descendants() {
-                if let Some((offset, rule, msg)) = recreated(&node, uses, &expansion, others_leave)
+                if let Some((offset, rule, msg)) =
+                    recreated(&node, uses, facts, &expansion, others_leave)
                 {
                     cx.at(expansion.map(offset), rule, msg);
                 }
@@ -95,13 +97,21 @@ fn arm_futures(expansion: &Expansion) -> Vec<ast::Expr> {
         .collect()
 }
 
-/// Whether a deadline is taken from the clock on each pass: it calls `now()` itself, or is a
-/// name bound inside the loop around the `select!` to a value that does.
-fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode) -> bool {
+/// Whether a deadline is taken from the clock on each pass: it calls `now()` or a crate
+/// function that reads the clock, or is a name bound inside the loop around the `select!` to a
+/// value that does.
+fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&CrateFacts>) -> bool {
     let reads_clock = |node: &SyntaxNode| {
         node.descendants()
             .filter_map(ast::NameRef::cast)
-            .any(|name| name.text() == "now")
+            .filter(|name| {
+                name.syntax()
+                    .parent()
+                    .is_some_and(|parent| parent.kind() != SyntaxKind::FIELD_EXPR)
+            })
+            .any(|name| {
+                name.text() == "now" || facts.is_some_and(|known| known.reads_clock(name.text()))
+            })
     };
     if reads_clock(deadline.syntax()) {
         return true;
@@ -134,6 +144,7 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode) -> bool {
 fn recreated(
     node: &SyntaxNode,
     uses: &Uses,
+    facts: Option<&CrateFacts>,
     expansion: &Expansion,
     others_leave: bool,
 ) -> Option<(usize, &'static str, String)> {
@@ -149,7 +160,7 @@ fn recreated(
             && !call
                 .arg_list()
                 .and_then(|args| args.args().next())
-                .is_some_and(|deadline| deadline_moves(&deadline, &expansion.anchor));
+                .is_some_and(|deadline| deadline_moves(&deadline, &expansion.anchor, facts));
         if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) && !fixed_deadline {
             return Some((
                 callee.syntax().text_range().start().into(),

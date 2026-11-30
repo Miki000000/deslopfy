@@ -58,7 +58,7 @@ fn calls_a_plain_function() { //~ test-without-assertion
 #[test]
 fn runs_only() { run(); } //~ test-without-assertion
 #[test]
-fn asserts_or_true() { //~ test-without-assertion
+fn asserts_or_true() {
     assert!(total_damage(2, 3) > 0 || true);
 }
 #[test]

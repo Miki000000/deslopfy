@@ -249,3 +249,21 @@ fn cleanup(dir: &Path) {
     let _ = fs::metadata(dir).is_ok();
     let _ = map.get(key);
 }
+
+//@ file: src/handles.rs
+use std::fs;
+use std::io;
+
+fn not_results(f: fs::File, mode: u32) {
+    let _ = io::stdin();
+    let _ = io::sink();
+    let _ = io::empty();
+    let _ = std::io::stdout();
+    let _r = io::BufReader::new(f);
+    let _e = io::Error::other("x");
+    let _o = fs::OpenOptions::new();
+    let _p = fs::Permissions::from(mode);
+    let _ = io::copy(&mut f, &mut io::sink()); //~ drop-call-result
+    let _ = io::read_to_string(f); //~ drop-call-result
+    let _ = fs::File::open("x"); //~ drop-call-result
+}

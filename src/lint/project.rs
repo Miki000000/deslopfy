@@ -139,6 +139,9 @@ pub struct CrateFacts {
     /// some definition of that name and arity declares a `Result` in its return type.
     pub(crate) method_returns: BTreeMap<(String, usize), bool>,
     pub(crate) function_returns: BTreeMap<(String, usize), bool>,
+    /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
+    /// from one is computed afresh on every call.
+    pub(crate) clock_fns: BTreeMap<String, usize>,
     /// How many functions of the crate share each name, so a name that is not unique is never
     /// trusted to mean one function.
     pub(crate) fn_names: BTreeMap<String, usize>,
@@ -241,6 +244,15 @@ impl CrateFacts {
                 Blocking::Via(next) => current = next,
             }
         }
+    }
+
+    /// Whether every crate function called `name` reads the clock, so a value it returns is
+    /// new on each call; one that does not may hand back a stored deadline.
+    #[must_use]
+    pub fn reads_clock(&self, name: &str) -> bool {
+        self.clock_fns
+            .get(name)
+            .is_some_and(|count| self.fn_names.get(name) == Some(count))
     }
 
     /// Whether calling `name`, qualified by a type or not, can fail a test. An unqualified or
@@ -803,6 +815,15 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
             .extend([((owner, fn_name.clone()), wrapped)]);
     }
     record_divergence(facts, function, &fn_name);
+    let reads_clock = function.body().is_some_and(|body| {
+        body.syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .any(|name| name.text() == "now")
+    });
+    if reads_clock {
+        *facts.clock_fns.entry(fn_name.clone()).or_default() += 1;
+    }
     record_identity(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
 }

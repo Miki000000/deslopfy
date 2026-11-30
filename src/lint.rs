@@ -211,7 +211,7 @@ impl Check for Builtin {
         results::check(out, root, uses, file.file_facts(), file.path());
         results::generic_error_messages(out, root, &options.extra_generic_words);
         security::check(out, root, &options.extra_field_words);
-        select_timer::check(out, root, uses);
+        select_timer::check(out, root, uses, file.file_facts().facts);
         hygiene::check(out, root, file.file_facts(), file.path());
         dead::check(out, root, file.file_facts());
         dupes::check(out, root, file.path(), file.file_facts());

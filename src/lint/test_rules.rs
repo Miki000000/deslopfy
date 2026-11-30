@@ -127,8 +127,9 @@ fn failure_point(node: &SyntaxNode) -> bool {
     if ast::CallExpr::cast(node.clone()).is_some_and(|call| is_trybuild(&call)) {
         return true;
     }
+    // an always-true assert still counts, because `tautological-assert` reports it on its line
     if is_assertion(node) {
-        return !ast::MacroCall::cast(node.clone()).is_some_and(|mac| always_holds(&mac));
+        return true;
     }
     if let Some(mac) = ast::MacroCall::cast(node.clone()) {
         return macro_name(&mac).is_some_and(|name| HAND_PANICS.contains(&name.as_str()));

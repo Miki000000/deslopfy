@@ -173,6 +173,8 @@ fn matched(s: &str, path: &Path) {
     let len = match fs::read(path) { Ok(b) => b.len(), Err(..) => { 0 } }; //~ result-to-default
     let named = match fs::read(path) { Ok(b) => b, Err(_ignored) => vec![] }; //~ result-to-default
     let fallback = match s.parse::<u8>() { Err(_) => LIMIT, Ok(v) => v }; //~ result-to-default
+    let negative = match s.parse::<i32>() { Ok(v) => v, Err(_) => -1 }; //~ result-to-default
+    let negated = match s.parse::<i32>() { Ok(v) => v, Err(_) => -offset(s) };
     let bound = match s.parse::<u8>() { Ok(v) => v, Err(e) => { warn!("{e}"); 0 } };
     let returned = match s.parse::<u8>() { Ok(v) => v, Err(_) => return };
     let panicked = match s.parse::<u8>() { Ok(v) => v, Err(_) => panic!("bad number") };
