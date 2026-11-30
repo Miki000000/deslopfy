@@ -469,9 +469,21 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], options: &Options)
                 format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
             );
         }
-    } else if !states_why(&body, &options.extra_why_words) {
+    } else if !is_section_title(&body) && !states_why(&body, &options.extra_why_words) {
         cx.diag(head.line, "comment-without-why", WHY_MSG.into());
     }
+}
+
+/// `// ===== Benchmarks =====`: a heading that divides the file, not a claim about code.
+fn is_section_title(body: &str) -> bool {
+    const DECORATION: &str = "=-*#~";
+    const MIN_RUN: usize = 3;
+    let body = body.trim();
+    let run = |chars: &mut dyn Iterator<Item = char>| {
+        let first = chars.next().filter(|ch| DECORATION.contains(*ch));
+        first.map_or(0, |first| 1 + chars.take_while(|ch| *ch == first).count())
+    };
+    run(&mut body.chars()) >= MIN_RUN && run(&mut body.chars().rev()) >= MIN_RUN
 }
 
 /// `// done;` parses as a statement, so bare words alone do not count as code.

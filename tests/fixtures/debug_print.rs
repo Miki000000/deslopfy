@@ -69,3 +69,15 @@ fn main() {
 fn bench() {
     println!("{value:?}");
 }
+
+//@ file: src/dump.rs
+fn debug_elements() {
+    dbg!(1);
+    std::dbg!(2);
+    println!("DEBUG: value is {}", value);
+}
+
+fn render() {
+    dbg!(1); //~ debug-print-leftover
+    println!("DEBUG: value is {}", value); //~ debug-print-leftover
+}

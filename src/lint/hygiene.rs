@@ -945,10 +945,22 @@ fn in_branch(node: &SyntaxNode) -> bool {
         })
 }
 
+/// A `debug*` function exists to print: its dumps are its purpose, not leftovers.
+fn in_debug_fn(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.name())
+        .is_some_and(|name| name.text().starts_with("debug"))
+}
+
 /// A print that is a marker (`here`), a labelled debug line, or only a Debug dump: output only
 /// its author wanted while working on the code, left in production.
 fn debug_prints(cx: &mut Findings<'_>, root: &SyntaxNode) {
-    for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+    for mac in root
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|mac| !in_debug_fn(mac.syntax()))
+    {
         let is_dbg = mac
             .path()
             .and_then(|path| path.segment()?.name_ref())
