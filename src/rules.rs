@@ -127,7 +127,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "redundant-comment",
         Tier::Default,
-        "a comment that restates the code line it annotates; delete it or rename so the code explains itself",
+        "a comment that restates the code line it annotates (not an argument name or the only content of a block); delete it or rename so the code explains itself",
         "a comment that restates the line goes stale and adds nothing",
         "delete it or rename so the code explains itself",
     )
@@ -143,8 +143,8 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "todo-marker",
         Tier::Default,
-        "`TODO`/`FIXME`/`XXX`/`HACK` in a comment; finish the work or delete the comment",
-        "a marker records work nobody tracks and is rarely done",
+        "`TODO`/`FIXME`/`XXX`/`HACK` in a comment without an issue reference; finish the work or delete the comment",
+        "a marker without an issue number records work nobody tracks and is rarely done",
         "finish the work or delete the comment",
     )
     .on_comment(),

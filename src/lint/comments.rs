@@ -6,6 +6,11 @@ use ra_ap_syntax::{
 
 use super::Findings;
 
+/// Issue references that record a marker's work as tracked: `#123`, or a number after these paths.
+const ISSUE_PATHS: [&str; 2] = ["/issues/", "/pull/"];
+/// Notes that start a comment which is prose or notation, not code, though it parses as Rust.
+const NOTATION_LEADS: [&str; 2] = ["e.g.", "i.e."];
+
 const STOPWORDS: &[&str] = &[
     "the", "a", "an", "of", "for", "to", "this", "that", "returns", "return", "get", "gets", "set",
     "sets", "is", "are", "new", "create", "creates", "and", "or", "in", "on", "with", "by", "from",
@@ -67,7 +72,44 @@ struct PlainComment {
     trailing: bool,
     /// Only own-line `//` comments join a group; a `/* */` comment is a group by itself.
     joins: bool,
+    /// The kind of the first token before the comment that is not whitespace.
+    prev: Option<SyntaxKind>,
+    /// The kind of the first token after the comment that is not whitespace.
+    next: Option<SyntaxKind>,
     text: String,
+}
+
+fn neighbour(
+    tok: &SyntaxToken,
+    step: fn(&SyntaxToken) -> Option<SyntaxToken>,
+) -> Option<SyntaxToken> {
+    std::iter::successors(step(tok), step).find(|other| other.kind() != SyntaxKind::WHITESPACE)
+}
+
+fn has_issue_number(text: &str) -> bool {
+    let digit_after = |needle: &str| {
+        text.match_indices(needle).any(|(at, _)| {
+            text.get(at + needle.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit())
+        })
+    };
+    digit_after("#") || ISSUE_PATHS.iter().any(|path| digit_after(path))
+}
+
+/// The `//` comment on the very next line, which a marker's link may sit on.
+fn comment_below(tok: &SyntaxToken) -> Option<SyntaxToken> {
+    let gap = tok
+        .next_token()
+        .filter(|ws| ws.kind() == SyntaxKind::WHITESPACE && ws.text().matches('\n').count() == 1)?;
+    gap.next_token()
+        .filter(|next| next.kind() == SyntaxKind::COMMENT && next.text().starts_with("//"))
+}
+
+fn tracked_marker(tok: &SyntaxToken) -> bool {
+    has_issue_number(tok.text())
+        || (tok.text().starts_with("//")
+            && comment_below(tok).is_some_and(|next| has_issue_number(next.text())))
 }
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
@@ -86,6 +128,7 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
         if let Some(marker) = raw
             .split(|ch: char| !ch.is_alphanumeric())
             .find(|word| MARKERS.contains(word))
+            .filter(|_| !tracked_marker(&tok))
         {
             cx.diag(line, "todo-marker", format!("`{marker}` marks deferred work in a comment, which gets forgotten; finish it now or delete the comment"));
         }
@@ -106,6 +149,8 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
                 end: line,
                 trailing,
                 joins: true,
+                prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
+                next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text,
             });
         } else if raw.starts_with("/*") {
@@ -119,6 +164,8 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
                 end: line + raw.matches('\n').count(),
                 trailing,
                 joins: false,
+                prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
+                next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text: block_text(raw),
             });
         }
@@ -267,8 +314,19 @@ fn prose_words(text: &str) -> Vec<String> {
 }
 
 fn all_covered(prose: &str, known: &HashSet<String>) -> bool {
-    prose.chars().any(char::is_alphanumeric)
-        && prose_words(prose).iter().all(|word| known.contains(word))
+    let words = prose_words(prose);
+    !words.is_empty() && words.iter().all(|word| known.contains(word))
+}
+
+/// `/* wanter = */ false` and `/*name:*/ true` name an argument, which is what `bool-literal-arg`
+/// asks for.
+fn is_argument_name(comment: &PlainComment) -> bool {
+    let name = comment.text.trim();
+    let Some(name) = name.strip_suffix('=').or_else(|| name.strip_suffix(':')) else {
+        return false;
+    };
+    let name = name.trim();
+    !comment.joins && !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
 fn states_why(prose: &str, extra_why: &[String]) -> bool {
@@ -332,6 +390,11 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     let (Some(head), Some(tail)) = (group.first(), group.last()) else {
         return;
     };
+    if is_argument_name(head)
+        || (head.prev == Some(SyntaxKind::L_CURLY) && tail.next == Some(SyntaxKind::R_CURLY))
+    {
+        return;
+    }
     let body = group
         .iter()
         .map(|comment| comment.text.as_str())
@@ -376,6 +439,9 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
 /// `// done;` parses as a statement, so bare words alone do not count as code.
 fn looks_like_code(body: &str) -> bool {
     let body = body.trim();
+    if NOTATION_LEADS.iter().any(|lead| body.starts_with(lead)) || is_complexity(body) {
+        return false;
+    }
     let parses = |src: &str| {
         let file = SourceFile::parse(src, Edition::Edition2024);
         file.errors().is_empty().then(|| file.syntax_node())
@@ -399,8 +465,14 @@ fn looks_like_code(body: &str) -> bool {
         .is_some_and(|stmts| stmts.descendants().any(|node| accepted(node.kind())))
 }
 
+/// `O(1)` and `O(n^2)` parse as a call to `O`.
+fn is_complexity(body: &str) -> bool {
+    body.starts_with("O(") && body.ends_with(')')
+}
+
 /// Without a final `;` or `}` only nodes that cannot be prose count, since `read/write` is a
-/// valid division but `foo(bar)` is not something anyone writes in a sentence.
+/// valid division but `foo(bar)` is not something anyone writes in a sentence; an index is
+/// pseudo-code (`r[p3] = r[p1] + r[p2]`) as often as code.
 const fn is_expression_code(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -410,7 +482,6 @@ const fn is_expression_code(kind: SyntaxKind) -> bool {
             | SyntaxKind::TRY_EXPR
             | SyntaxKind::AWAIT_EXPR
             | SyntaxKind::CLOSURE_EXPR
-            | SyntaxKind::INDEX_EXPR
     )
 }
 
