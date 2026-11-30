@@ -58,6 +58,8 @@
 - `--version` / `-V`; `--format github` (`::error file=,line=,col=,title=::msg` annotations); JSON findings carry `why` and `fix`; a CI workflow.
 
 ### Fixed
+- `test-cannot-fail`: a `return` inside an `fn`, `impl` (trait impls included), `trait` or `mod` nested in the test belongs to that item, and a `return` preceded in the same block by a call named like an assertion (`assert*`, `check*`, `verify*`, `expect_*`, `wait_for*`) has checked something: neither is reported. `wait_for*` also counts as a failure point for `test-without-assertion`.
+- `select-timer-reset`: a crate function that only compares with `Instant::now()` (`ends > Instant::now()`) and returns a stored deadline is not a function that reads the clock.
 - `silenced-dead-code`: a variant counts as built only when written as `Enum::Variant`, `Self::Variant` in the enum's `impl`, or bare after a `use`; another type's variant of the same name no longer proves it, so an allow on an enum whose variant is only matched on is not reported as suppressing nothing.
 - `http-no-timeout`: a request made straight from the client constructor is not reported when its method chain reaches `.timeout(..)`.
 - `select-timer-reset`: a `now` that is only the default of `unwrap_or_else`/`unwrap_or`/`map_or` on a stored deadline is not a deadline that moves.

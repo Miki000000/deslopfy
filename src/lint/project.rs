@@ -171,8 +171,8 @@ pub struct CrateFacts {
     /// `E` equal to `Self` or to the written type of one of its parameters: the `Err` hands a
     /// value back instead of reporting a failure.
     hands_back: BTreeMap<(String, usize, bool), bool>,
-    /// How many functions of each name read the clock (`Instant::now()`, other than to compare it), so a deadline taken
-    /// from one is computed afresh on every call.
+    /// How many functions of each name read the clock (`Instant::now()`, other than to compare
+    /// with it), so a deadline taken from one is computed afresh on every call.
     pub(crate) clock_fns: BTreeMap<String, usize>,
     /// How many functions of the crate share each name, so a name that is not unique is never
     /// trusted to mean one function.
