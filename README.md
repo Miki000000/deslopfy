@@ -24,7 +24,7 @@ cargo install --git https://github.com/Miki000000/deslopfy
 
 ```sh
 cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
-cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`)
+cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`, `disabled_core`)
 cargo deslopfy --format github # the same findings as GitHub Actions `::error` annotations
 cargo deslopfy --changed-since origin/main  # only findings on lines changed since the merge base with a git revision (git 2.30+; untracked files count whole)
 cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
@@ -41,9 +41,11 @@ Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every 
 
 | Tier | Meaning |
 |---|---|
-| core | always on; `deslopfy.toml` cannot switch it off (trying is a config error); only a per-line `lint-allow` |
+| core | on; the set the tool recommends never turning off. Only the explicit `[rules] name = { off = "<reason>" }` turns one off (a plain `"off"` is a config error); a per-line `lint-allow` works as for any rule |
 | default | on; `[rules] name = "off"` turns it off |
 | opt-in | off; `[rules] name = "on"` turns it on |
+
+A core rule that the config turns off never goes quiet: every run prints `deslopfy: warning: core rule <name> is off (deslopfy.toml): <reason>` on stderr (`(no reason given)` for an empty reason), `--format github` adds a `::warning::` line, `--format json` lists it under `disabled_core`, and `cargo deslopfy rules` shows it as `core  off (configured)`. The exit code does not change.
 
 There is no `warn` level: a finding fails the run. Adopt in existing code with the baseline below.
 
@@ -123,7 +125,8 @@ require-why-and-fix = true  # default; a custom rule with an empty `why` or `fix
 
 [rules]
 magic-number = "on"          # opt-in rule on
-narrative-comment = "off"    # default rule off; a core rule here is a config error
+narrative-comment = "off"    # default rule off
+test-cannot-fail = { off = "our integration tests skip on purpose when the DB is absent" }  # core rule off, at your own risk; the reason may be ""
 
 [paths]
 exclude = ["benches/**", "src/generated/**"]   # globs (`*`, `**`, `?`); one that matches nothing is exit 2
@@ -157,7 +160,7 @@ skip-tests = true                              # default false: also leave test 
 
 ```
 
-Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. The `extra-*` and `exempt-*` lists only add; `skip-tests` and `channel-sends` are switches.
+Unknown rules, tables or keys are exit 2 with the fix in the message, and so is a `[rules]` value other than `"on"`, `"off"` or `{ off = "<reason>" }`. A core rule takes only the last form (`"on"` is already its state, and a plain `"off"` is refused). The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. The `extra-*` and `exempt-*` lists only add; `skip-tests` and `channel-sends` are switches.
 
 `require-why-and-fix` (top-level key, before any table; default `true`) makes every rule added through `run_with` carry a `why` and a `fix`: before linting, a custom rule whose `why` or `fix` is empty or blank stops the run with exit 2, naming the rule. With `false` the empty parts are allowed and left out of the output. Built-in rules always carry both.
 

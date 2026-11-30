@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use crate::baseline;
 use crate::check::{Check, SourceFile};
-use crate::config::Config;
+use crate::config::{Config, FILE_NAME};
 use crate::diff::Changed;
 use crate::error::Error;
 use crate::lint::{self, Diag, LINT_ALLOW, Project, Rules, SourceRef};
@@ -174,15 +174,11 @@ fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome
     let mut workspace = workspace::load(Path::new("."))?;
     let mut config = Config::load(&workspace.root, &infos)?;
     config.check_explanations(&infos)?;
-    if let Command::Measure(rule) = &command
-        && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
-    {
-        // sizing a rule is how one decides to turn it on, so it must run while still off
-        config.enable(spec.name);
-    }
+    enable_measured(&command, &infos, &mut config);
+    warn_disabled_core(program, &config)?;
     let rules = Rules::new(infos, &config);
     if matches!(command, Command::Rules) {
-        return list_rules(&rules);
+        return list_rules(&rules, &config);
     }
     workspace.exclude(&config.exclude)?;
     warn_unreadable(program, &workspace.unreadable)?;
@@ -196,7 +192,15 @@ fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome
         Command::Lint(lint_args) => {
             let kept = baseline::apply(found, &baseline::load(&workspace.root)?);
             let kept = narrow(&workspace.root, &lint_args, kept)?;
-            lint_report(program, &rules, lint_args.format, &kept, files.len())
+            let report = Report {
+                program,
+                rules: &rules,
+                found: &kept.reported,
+                shrunk: &kept.shrunk,
+                file_count: files.len(),
+                disabled: config.disabled_core().collect(),
+            };
+            report.print(lint_args.format)
         }
         Command::Rules | Command::Help | Command::Version => Ok(ExitCode::SUCCESS),
     }
@@ -218,6 +222,39 @@ fn check_measure_rule(command: &Command, infos: &[RuleInfo]) -> Result<(), Error
         )));
     }
     Ok(())
+}
+
+/// A core rule turned off in the config is the user's risk to take, so every run says so, or a
+/// clean result would pass for full coverage.
+fn warn_disabled_core(program: &Program, config: &Config) -> Result<(), Error> {
+    let mut err = std::io::stderr().lock();
+    for (rule, reason) in config.disabled_core() {
+        writeln!(
+            err,
+            "{}: warning: {}",
+            program.subcommand,
+            disabled_message(rule, reason)
+        )?;
+    }
+    Ok(())
+}
+
+fn disabled_message(rule: &str, reason: &str) -> String {
+    let reason = if reason.is_empty() {
+        "(no reason given)"
+    } else {
+        reason
+    };
+    format!("core rule {rule} is off ({FILE_NAME}): {reason}")
+}
+
+/// Sizing a rule is how one decides to turn it on, so it must run while still off.
+fn enable_measured(command: &Command, infos: &[RuleInfo], config: &mut Config) {
+    if let Command::Measure(rule) = command
+        && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
+    {
+        config.enable(spec.name);
+    }
 }
 
 /// A file the parser could not read whole is still linted, so say which, or its missing
@@ -354,28 +391,6 @@ fn narrow(
     })
 }
 
-/// Prints what is left after the baseline and `--changed-since`.
-fn lint_report(
-    program: &Program,
-    rules: &Rules<'_>,
-    format: Format,
-    kept: &baseline::Outcome,
-    file_count: usize,
-) -> Outcome {
-    let report = Report {
-        program,
-        found: &kept.reported,
-        shrunk: &kept.shrunk,
-        file_count,
-        rules,
-    };
-    match format {
-        Format::Text => report.text(),
-        Format::Json => report.json(),
-        Format::Github => report.github(),
-    }
-}
-
 /// What `lint` found, after the baseline and `--changed-since`.
 struct Report<'a> {
     program: &'a Program,
@@ -383,6 +398,9 @@ struct Report<'a> {
     found: &'a [(String, Diag)],
     shrunk: &'a [(String, String, usize, usize)],
     file_count: usize,
+    /// Core rules the config turned off, with their reasons, because a clean report from a run
+    /// that skipped them would otherwise read as a pass.
+    disabled: Vec<(&'a str, &'a str)>,
 }
 
 #[derive(serde::Serialize)]
@@ -407,13 +425,28 @@ struct JsonStale<'a> {
 }
 
 #[derive(serde::Serialize)]
+struct JsonDisabled<'a> {
+    rule: &'a str,
+    reason: &'a str,
+}
+
+#[derive(serde::Serialize)]
 struct JsonReport<'a> {
     findings: Vec<JsonFinding<'a>>,
     stale_baseline: Vec<JsonStale<'a>>,
     files: usize,
+    disabled_core: Vec<JsonDisabled<'a>>,
 }
 
 impl Report<'_> {
+    fn print(&self, format: Format) -> Outcome {
+        match format {
+            Format::Text => self.text(),
+            Format::Json => self.json(),
+            Format::Github => self.github(),
+        }
+    }
+
     fn exit_code(&self) -> ExitCode {
         if self.found.is_empty() && self.shrunk.is_empty() {
             ExitCode::SUCCESS
@@ -472,6 +505,11 @@ impl Report<'_> {
                 })
                 .collect(),
             files: self.file_count,
+            disabled_core: self
+                .disabled
+                .iter()
+                .map(|(rule, reason)| JsonDisabled { rule, reason })
+                .collect(),
         };
         let mut out = std::io::stdout().lock();
         serde_json::to_writer_pretty(&mut out, &document).map_err(std::io::Error::from)?;
@@ -482,6 +520,13 @@ impl Report<'_> {
     /// One workflow command per finding, which GitHub shows as an annotation on the pull request.
     fn github(&self) -> Outcome {
         let mut out = std::io::stdout().lock();
+        for (rule, reason) in &self.disabled {
+            writeln!(
+                out,
+                "::warning::{}",
+                escape(&disabled_message(rule, reason), Escaped::Message)
+            )?;
+        }
         for (path, diag) in self.found {
             writeln!(
                 out,
@@ -559,7 +604,7 @@ fn write_baseline(program: &Program, root: &Path, found: &[(String, Diag)]) -> O
     Ok(ExitCode::SUCCESS)
 }
 
-fn list_rules(rules: &Rules<'_>) -> Outcome {
+fn list_rules(rules: &Rules<'_>, config: &Config) -> Outcome {
     let width = rules
         .infos()
         .iter()
@@ -568,11 +613,7 @@ fn list_rules(rules: &Rules<'_>) -> Outcome {
         .unwrap_or_default();
     let mut out = std::io::stdout().lock();
     for spec in rules.infos() {
-        let state = if rules.is_enabled(spec.name) {
-            "on"
-        } else {
-            "off"
-        };
+        let state = rule_state(rules, config, spec.name);
         writeln!(
             out,
             "{:<width$}  {:<7}  {state:<3}  {}",
@@ -587,6 +628,20 @@ fn list_rules(rules: &Rules<'_>) -> Outcome {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+const OFF_CONFIGURED: &str = "off (configured)";
+
+/// A core rule the config turned off says so in its own words, so the listing never reads as if
+/// the tool itself had dropped it.
+fn rule_state(rules: &Rules<'_>, config: &Config, name: &str) -> &'static str {
+    if rules.is_enabled(name) {
+        "on"
+    } else if config.disabled_core().any(|(rule, _)| rule == name) {
+        OFF_CONFIGURED
+    } else {
+        "off"
+    }
 }
 
 /// Counts one rule's findings by file and by message, to size a rule before relying on it, then
