@@ -158,7 +158,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 44] = [
+pub const RULES: [RuleInfo; 48] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
