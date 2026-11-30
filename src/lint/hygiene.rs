@@ -362,7 +362,7 @@ fn is_crate_root(path: &str) -> bool {
 }
 
 /// A `//` comment on the line above the attribute, or after it on its line, explains it.
-fn attr_explained(attr: &ast::Attr) -> bool {
+pub(super) fn attr_explained(attr: &ast::Attr) -> bool {
     let syntax = attr.syntax();
     let above = syntax
         .first_token()

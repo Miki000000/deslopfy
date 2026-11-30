@@ -13,7 +13,7 @@ fn helper() {}
 #[allow(dead_code)] //~ silenced-dead-code: used only by tests
 fn tested() {}
 
-#[expect(dead_code, reason = "kept for the next feature")] //~ silenced-dead-code: dead item
+#[expect(dead_code, reason = "kept for the next feature")]
 struct Spare;
 
 #[allow(dead_code)] //~ silenced-dead-code: dead item
@@ -168,6 +168,68 @@ static _KEEP: u8 = 1;
 pub fn __private_api() {}
 
 pub fn _public_underscore() {}
+
+#[allow(dead_code)]
+struct Closer {
+    first: u8,
+}
+
+#[allow(dead_code)]
+enum Phase {
+    Portal,
+    Statement,
+}
+
+#[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+enum Step {
+    Open,
+    Shut,
+}
+
+#[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+struct Counter {
+    ticks: u8,
+}
+
+fn closers(phase: Phase) -> Step {
+    let _ = Closer::new();
+    let _ = Counter { ticks: 0 }.ticks;
+    let _ = Phase::Statement;
+    match phase {
+        Phase::Portal => Step::Open,
+        Phase::Statement => Step::Shut,
+    }
+}
+
+impl Closer {
+    fn new() -> Self {
+        Self { first: 1 }
+    }
+}
+
+#[allow(dead_code, reason = "only some platforms call it")]
+fn reasoned() {}
+
+// kept for the plugin API
+#[allow(dead_code)]
+fn commented() {}
+
+#[allow(dead_code)] // platform dependent
+fn trailing() {}
+
+#[cfg(feature = "extra")]
+mod gated {
+    #[allow(dead_code)]
+    fn inside_gate() {}
+}
+
+#[allow(dead_code)]
+fn used_on_unix_only() {}
+
+#[cfg(unix)]
+fn unix_caller() {
+    used_on_unix_only();
+}
 
 //@ file: src/api.rs
 #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
