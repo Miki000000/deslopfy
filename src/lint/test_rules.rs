@@ -2,7 +2,7 @@
 //! failure, assertions nobody waits for, and test code leaking into production.
 
 use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasLoopBody as _, HasName as _};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{Direction, SyntaxKind, SyntaxNode};
 
 use super::Findings;
 use super::attrs;
@@ -67,7 +67,7 @@ const QUIET_MACROS: [&str; 12] = [
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
         if let (true, Some(body)) = (is_test_fn(&function), function.body()) {
-            cannot_fail(cx, &body);
+            cannot_fail(cx, &body, file.facts);
             masked_failures(cx, &body);
         }
     }
@@ -219,10 +219,71 @@ fn sleeps_in_tests(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             && !paused(&call, uses)
             && !simulates_work(&call)
             && !polls(&call)
+            && !test_double(&call)
+            && !explained(&call)
         {
             cx.at(start(call.syntax()), "sleep-in-test", SLEEP_MSG.into());
         }
     }
+}
+
+/// A sleep in a method of an `impl` in test code: a fake simulating the behavior of the real
+/// thing, not a wait for an event.
+fn test_double(sleep: &ast::CallExpr) -> bool {
+    sleep
+        .syntax()
+        .ancestors()
+        .any(|node| ast::Impl::can_cast(node.kind()))
+}
+
+/// A `//` comment on the line above the sleep statement, or trailing it, gives the reason.
+fn explained(sleep: &ast::CallExpr) -> bool {
+    let Some(stmt) = sleep.syntax().ancestors().find(|node| {
+        node.parent()
+            .is_some_and(|up| up.kind() == SyntaxKind::STMT_LIST)
+    }) else {
+        return false;
+    };
+    let trailing = stmt
+        .siblings_with_tokens(Direction::Next)
+        .skip(1)
+        .take_while(|part| {
+            !part.as_token().is_some_and(|tok| {
+                tok.kind() == SyntaxKind::WHITESPACE && tok.text().contains('\n')
+            })
+        })
+        .any(|part| part.as_token().is_some_and(plain_comment));
+    trailing || comment_above(&stmt, |_| true)
+}
+
+/// A `//` comment (not a doc comment or a fixture marker).
+fn plain_comment(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    tok.kind() == SyntaxKind::COMMENT
+        && tok.text().starts_with("//")
+        && !["///", "//!", "//~"]
+            .iter()
+            .any(|prefix| tok.text().starts_with(prefix))
+}
+
+/// Whether the comment lines directly above `node` (no blank line between) include one `wanted`.
+fn comment_above(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> bool {
+    let on_own_line = |tok: &ra_ap_syntax::SyntaxToken| {
+        tok.prev_token().is_some_and(|before| {
+            before.kind() == SyntaxKind::WHITESPACE && before.text().contains('\n')
+        })
+    };
+    node.siblings_with_tokens(Direction::Prev)
+        .skip(1)
+        .map_while(|part| {
+            part.into_token().filter(|tok| {
+                if tok.kind() == SyntaxKind::WHITESPACE {
+                    tok.text().matches('\n').count() < 2
+                } else {
+                    plain_comment(tok) && on_own_line(tok)
+                }
+            })
+        })
+        .any(|tok| tok.kind() == SyntaxKind::COMMENT && wanted(tok.text()))
 }
 
 /// `start_paused = true` on the test, or a `tokio::time::pause()` before the sleep: the clock
@@ -479,8 +540,66 @@ fn asserts_directly(branch: &SyntaxNode) -> bool {
 
 /// A `return` that skips the test on purpose: announced (`eprintln!("skipping: ..")` right
 /// before it) or guarded by a condition on the environment (`cfg!`, a variable, a probe).
-fn is_skip(exit: &ast::ReturnExpr) -> bool {
-    announces_skip(exit) || guarded_by_environment(exit)
+fn is_skip(exit: &ast::ReturnExpr, facts: Option<&CrateFacts>) -> bool {
+    announces_skip(exit)
+        || guarded_by_environment(exit)
+        || comment_says_skip(exit)
+        || unavailable_setup(exit, facts)
+}
+
+fn mentions_skip(text: &str) -> bool {
+    text.to_lowercase().contains("skip")
+}
+
+/// A `//` comment saying skip, directly above the `if` / `let .. else` or inside the branch.
+fn comment_says_skip(exit: &ast::ReturnExpr) -> bool {
+    let inside = exit
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .find_map(ast::BlockExpr::cast)
+        .is_some_and(|block| {
+            block
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                .any(|tok| plain_comment(&tok) && mentions_skip(tok.text()))
+        });
+    let guard = exit
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .find(|node| matches!(node.kind(), SyntaxKind::IF_EXPR | SyntaxKind::LET_STMT))
+        .map(|node| match node.parent() {
+            Some(stmt) if stmt.kind() == SyntaxKind::EXPR_STMT => stmt,
+            _ => node,
+        });
+    inside || guard.is_some_and(|node| comment_above(&node, mentions_skip))
+}
+
+/// `let Some(x) = setup_in_test_code(..) else { return; }`: the environment the test needs
+/// (a shell, a root-owned tree) may be missing, and the helper says so by returning `None`.
+fn unavailable_setup(exit: &ast::ReturnExpr, facts: Option<&CrateFacts>) -> bool {
+    let Some(stmt) = exit.syntax().ancestors().find_map(ast::LetStmt::cast) else {
+        return false;
+    };
+    let only_returns = stmt
+        .let_else()
+        .and_then(|each| each.block_expr())
+        .is_some_and(|block| {
+            block.statements().count() + usize::from(block.tail_expr().is_some()) == 1
+                && block
+                    .syntax()
+                    .text_range()
+                    .contains_range(exit.syntax().text_range())
+        });
+    let callee = stmt
+        .initializer()
+        .and_then(|init| super::project::callee_of(init.syntax()));
+    only_returns
+        && facts.zip(callee).is_some_and(|(facts, (qualifier, name))| {
+            facts.calls_test_code(qualifier.as_deref(), &name)
+        })
 }
 
 fn announces_skip(exit: &ast::ReturnExpr) -> bool {
@@ -554,13 +673,13 @@ fn is_method(tok: &ra_ap_syntax::SyntaxToken) -> bool {
     previous.is_some_and(|before| before.text() == ".")
 }
 
-fn early_return(node: &SyntaxNode, asserts: &[usize]) -> Vec<usize> {
+fn early_return(node: &SyntaxNode, asserts: &[usize], facts: Option<&CrateFacts>) -> Vec<usize> {
     let Some(exit) = ast::ReturnExpr::cast(node.clone()) else {
         return Vec::new();
     };
     let quiet = exit.expr().is_none_or(|value| is_ok_literal(&value));
     let before_assert = asserts.iter().any(|at| *at > start(node));
-    if quiet && before_assert && !is_skip(&exit) {
+    if quiet && before_assert && !is_skip(&exit, facts) {
         vec![start(node)]
     } else {
         Vec::new()
@@ -615,7 +734,7 @@ fn asserts_unconditionally(root: &SyntaxNode) -> bool {
     })
 }
 
-fn cannot_fail(cx: &mut Findings<'_>, body: &ast::BlockExpr) {
+fn cannot_fail(cx: &mut Findings<'_>, body: &ast::BlockExpr, facts: Option<&CrateFacts>) {
     let root = body.syntax();
     let asserts: Vec<usize> = root
         .descendants()
@@ -628,7 +747,7 @@ fn cannot_fail(cx: &mut Findings<'_>, body: &ast::BlockExpr) {
         .filter(|node| straight(node, root))
         .flat_map(|node| {
             [
-                early_return(&node, &asserts),
+                early_return(&node, &asserts, facts),
                 half_if(&node, unconditional),
                 trivial_arms(&node),
             ]

@@ -139,3 +139,53 @@ async fn other_method_still_reported() {
         sleep(Duration::from_secs(1)).await; //~ sleep-in-test
     });
 }
+
+//@ file: src/doubles.rs
+use std::time::Duration;
+
+#[cfg(test)]
+mod fakes {
+    struct FakeChild;
+
+    impl FakeChild {
+        fn settle_child(&self) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn free_nap() {
+        std::thread::sleep(Duration::from_millis(50)); //~ sleep-in-test
+    }
+}
+
+//@ file: src/explained.rs
+use std::time::Duration;
+
+#[test]
+fn reason_above() {
+    // the filesystem clock has a one second resolution
+    std::thread::sleep(Duration::from_secs(1));
+}
+
+#[test]
+fn reason_trailing() {
+    std::thread::sleep(Duration::from_secs(1)); // coarse filesystem clock
+}
+
+#[test]
+fn no_reason() {
+    std::thread::sleep(Duration::from_secs(1)); //~ sleep-in-test
+}
+
+#[test]
+fn comment_not_adjacent() {
+    // coarse filesystem clock
+
+    std::thread::sleep(Duration::from_secs(1)); //~ sleep-in-test
+}
+
+#[test]
+fn comment_of_the_previous_line() {
+    let ready = true; // set up
+    std::thread::sleep(Duration::from_secs(1)); //~ sleep-in-test
+}

@@ -218,6 +218,9 @@ pub struct CrateFacts {
     /// Per helper name: how many helpers have it and how many of them can fail a test, so an
     /// unqualified call is trusted when every function it may reach can fail.
     pub(crate) helper_names: BTreeMap<String, (usize, usize)>,
+    /// `(owner, name)` of every function defined in test code: a test file, a `#[cfg(test)]`
+    /// item, or a module or file named like test support.
+    pub(crate) test_defined: BTreeSet<(Option<String>, String)>,
     /// Names of functions whose first parameter has the same type as the `Ok` of their result,
     /// so falling back to the argument leaves it unchanged (`fn normalize(s: String) -> Result<String, _>`).
     pub(crate) identity_fns: BTreeSet<String>,
@@ -397,6 +400,15 @@ impl CrateFacts {
                 self.failing_helpers
                     .contains(&(Some(owner.to_owned()), name.to_owned()))
             })
+    }
+
+    /// Whether a call may reach a function defined in test code (shortcut: an unqualified or
+    /// module-qualified name matches a free function of that name, production ones included).
+    pub fn calls_test_code(&self, qualifier: Option<&str>, name: &str) -> bool {
+        let owner = qualifier
+            .filter(|owner| self.types.contains(*owner))
+            .map(str::to_owned);
+        self.test_defined.contains(&(owner, name.to_owned()))
     }
 
     /// Fixed point over the helper calls: a helper fails a test if its body can or if it calls
@@ -732,6 +744,33 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);
         record_failing_helper(facts, &function);
+        record_test_defined(facts, file, test_file, &function);
+    }
+}
+
+/// Module or file names that hold test support code.
+const TEST_SUPPORT: [&str; 5] = ["test_utils", "testing", "testchild", "test", "tests"];
+
+fn record_test_defined(
+    facts: &mut CrateFacts,
+    file: &SourceRef<'_>,
+    test_file: bool,
+    function: &ast::Fn,
+) {
+    let Some(name) = function.name() else { return };
+    let named_support = file
+        .path
+        .trim_end_matches(".rs")
+        .split('/')
+        .map(str::to_owned)
+        .chain(names_of(
+            function.syntax().ancestors().filter_map(ast::Module::cast),
+        ))
+        .any(|part| TEST_SUPPORT.contains(&part.as_str()));
+    if test_file || named_support || super::attrs::in_test(function.syntax()) {
+        facts
+            .test_defined
+            .extend([(enclosing_type(function.syntax()), name.text().to_owned())]);
     }
 }
 

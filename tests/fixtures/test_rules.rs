@@ -412,3 +412,110 @@ fn field_defaults_are_not_failed_calls() {
     assert_eq!(count.unwrap_or_default(), 0, "no input");
     assert_eq!(parse(&text).unwrap_or(0), 0, "zero"); //~ masked-test-failure
 }
+
+//@ file: src/skip_comments.rs
+#[test]
+fn comment_above_the_guard() {
+    // The probe may be missing here, so skip this test.
+    if !ready() {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn comment_inside_the_branch() {
+    if !ready() {
+        // skipped when nothing is mounted
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn comment_above_let_else() {
+    // Skipping: no index yet.
+    let Some(index) = load() else {
+        return;
+    };
+    assert_eq!(index.len, 1, "len");
+}
+
+#[test]
+fn comment_without_the_word() {
+    // the probe may be missing
+    if !ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skip_comment_too_far_above() {
+    // skip this test
+    let ready = true;
+
+    if !ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(ready, "ready");
+}
+
+//@ file: src/setup_helpers.rs
+#[test]
+fn needs_a_shell() {
+    let Some(shell) = Shell::open_session(&setup) else {
+        return;
+    };
+    assert!(shell.ready(), "ready");
+}
+
+#[test]
+fn needs_a_locked_tree() {
+    let Some(_locked) = support::ReadOnlyTree::lock_tree(&dir) else {
+        return;
+    };
+    assert!(run(), "runs");
+}
+
+#[test]
+fn production_setup_stays_reported() {
+    let Some(engine) = Engine::open_engine(&setup) else {
+        return; //~ test-cannot-fail
+    };
+    assert!(engine.ready(), "ready");
+}
+
+#[test]
+fn helper_with_more_than_a_return_stays_reported() {
+    let Some(shell) = Shell::open_session(&setup) else {
+        log();
+        return; //~ test-cannot-fail
+    };
+    assert!(shell.ready(), "ready");
+}
+
+pub struct Engine;
+
+impl Engine {
+    pub fn open_engine(setup: &Setup) -> Option<Self> {
+        Some(Self)
+    }
+}
+
+//@ file: src/test_utils/shell.rs
+pub struct Shell;
+
+impl Shell {
+    pub fn open_session(setup: &Setup) -> Option<Self> {
+        Some(Self)
+    }
+}
+
+pub struct ReadOnlyTree;
+
+impl ReadOnlyTree {
+    pub fn lock_tree(dir: &Path) -> Option<Self> {
+        Some(Self)
+    }
+}
