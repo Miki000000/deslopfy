@@ -190,6 +190,7 @@ impl Check for Builtin {
         naming::check(out, root, uses, file.file_facts());
         magic::check(out, root, uses, &options.exempt_callees);
         results::check(out, root, uses, file.file_facts(), file.path());
+        results::generic_error_messages(out, root, &options.extra_generic_words);
         security::check(out, root, &options.extra_field_words);
         select_timer::check(out, root, uses);
         hygiene::check(out, root, file.file_facts());

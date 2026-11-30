@@ -85,9 +85,10 @@ There is no `warn` level: a finding fails the run. Adopt in existing code with t
 | `silenced-dead-code` | opt-in | `allow`/`expect` of `dead_code` or an `unused_*` lint, a `cfg_attr` that does it in one build, or an item named `_x` so rustc stops looking; wire it up or delete it (`#[cfg(test)]` if only tests use it). `pub` reachable means `pub` item, `pub` modules from a library root; items in `impl`/trait blocks are never counted as reachable |
 | `step-comment` | opt-in | two or more `//` comments of one function numbered in sequence (`// 1.`, `// 2)`, `// Step 3:`); not when they point at a spec (`RFC`, `§`, `step N of`); extract each step into a named function |
 | `duplicate-fn-body` | opt-in | a function whose body is another's of the crate after renaming locals and parameters (40 tokens or more; strings and numbers stay as written); the finding sits on the later copy and names the first. Tests are exempt; hand-written trait impls for different types get their own message |
+| `generic-error-message` | opt-in | an error message (`Err(..)`, `anyhow!`/`bail!`/`eyre!`, `.context`, `#[error]`, `.expect`, `panic!`) made only of words that never say what failed (`error`, `occurred`, `failed`, `something went wrong`, `request`, `operation`, `try again`, ..). A **floor**: `an error occurred while processing the request` is caught, a generic sentence with one specific word passes; add words of your language with `extra-generic-words` |
 | `partial-cmp-unwrap` | opt-in | `partial_cmp(..).unwrap()`/`expect`/`unwrap_or(Equal)` inside a `sort_by`/`max_by`-style comparator; use `total_cmp` or `cmp` |
 
-Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`, `todo-marker`, `deferral-phrase`, `narrative-comment`; in docs only unambiguous phrases count, in strings only "not yet implemented" and "in a real implementation"), **async** (`blocking-*`, `unanalyzable-macro`, `unresolved-glob`, `select-*`; test code is ignored), **errors** (`drop-call-result`, `result-to-default`, `swallowed-error`, `flattened-error`, `opaque-error-type`), **tests** (`test-*`, `tautological-assert`, `masked-test-failure`, `assert-in-detached-task`, `fixed-temp-path`, `cfg-test-in-production`), **security** (`secret-in-debug`, `sql-format`), **names** (`short-ident`, `magic-number`, `const-named-after-value`, `version-suffix-ident`, `unused-underscore-param`, `bool-literal-arg`, `blanket-expect`), **slop** (`silenced-dead-code`, `step-comment`, `duplicate-fn-body`), **collections** (`partial-cmp-unwrap`).
+Groups: **comments** (`comment-without-why`, `redundant-*`, `commented-out-code`, `todo-marker`, `deferral-phrase`, `narrative-comment`; in docs only unambiguous phrases count, in strings only "not yet implemented" and "in a real implementation"), **async** (`blocking-*`, `unanalyzable-macro`, `unresolved-glob`, `select-*`; test code is ignored), **errors** (`generic-error-message`, `drop-call-result`, `result-to-default`, `swallowed-error`, `flattened-error`, `opaque-error-type`), **tests** (`test-*`, `tautological-assert`, `masked-test-failure`, `assert-in-detached-task`, `fixed-temp-path`, `cfg-test-in-production`), **security** (`secret-in-debug`, `sql-format`), **names** (`short-ident`, `magic-number`, `const-named-after-value`, `version-suffix-ident`, `unused-underscore-param`, `bool-literal-arg`, `blanket-expect`), **slop** (`silenced-dead-code`, `step-comment`, `duplicate-fn-body`), **collections** (`partial-cmp-unwrap`).
 
 ## `lint-allow`
 
@@ -117,6 +118,9 @@ extra-field-words = ["sapisid"]                # more snake_case segments that m
 
 [options.comment-without-why]
 extra-why-words = ["porque", "pois"]           # reason words of your language
+
+[options.generic-error-message]
+extra-generic-words = ["falhou", "erro"]       # words of your language that never say what failed
 
 ```
 

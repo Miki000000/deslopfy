@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 39] = [
+pub const RULES: [RuleInfo; 40] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -388,5 +388,12 @@ pub const RULES: [RuleInfo; 39] = [
         "a function whose body is another's with the locals renamed; extract the shared code",
         "a fix made in one copy is missed in the other, and the copies drift apart",
         "extract the shared code into one function (or a generic or a macro for impls)",
+    ),
+    rule(
+        "generic-error-message",
+        Tier::OptIn,
+        "an error message of only generic words (`an error occurred while processing the request`); say what failed. A floor: one specific word makes it pass",
+        "a message that fits every failure leaves the reader unable to tell which one happened",
+        "say what was being done and what went wrong: the file, the field, the cause",
     ),
 ];

@@ -27,6 +27,9 @@ pub struct Options {
     /// `comment-without-why`: words that state a reason in the project's language, added to the
     /// built-in English ones (`because`, `since`, ..).
     pub extra_why_words: Vec<String>,
+    /// `generic-error-message`: words of the project's language that never say what failed,
+    /// added to the built-in English ones.
+    pub extra_generic_words: Vec<String>,
 }
 
 /// A parsed and validated `deslopfy.toml`.
@@ -69,6 +72,7 @@ struct RawOptions {
     magic_number: RawMagicNumber,
     secret_in_debug: RawSecretInDebug,
     comment_without_why: RawCommentWithoutWhy,
+    generic_error_message: RawGenericErrorMessage,
 }
 
 #[derive(Deserialize, Default)]
@@ -87,6 +91,12 @@ struct RawSecretInDebug {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct RawCommentWithoutWhy {
     extra_why_words: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawGenericErrorMessage {
+    extra_generic_words: Vec<String>,
 }
 
 impl Config {
@@ -152,7 +162,24 @@ impl Config {
             exempt_callees: raw.options.magic_number.exempt_callees,
             extra_field_words: raw.options.secret_in_debug.extra_field_words,
             extra_why_words: raw.options.comment_without_why.extra_why_words,
+            extra_generic_words: raw
+                .options
+                .generic_error_message
+                .extra_generic_words
+                .iter()
+                .map(|word| word.to_lowercase())
+                .collect(),
         };
+        if config
+            .options
+            .extra_generic_words
+            .iter()
+            .any(|word| word.trim().is_empty() || word.contains(char::is_whitespace))
+        {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: `[options.generic-error-message] extra-generic-words` takes single words; remove the empty or multi-word entry"
+            )));
+        }
         config.explanations_optional = raw.require_why_and_fix == Some(false);
         Ok(config)
     }
@@ -225,6 +252,21 @@ mod tests {
             .to_string();
         assert!(error.contains("core rule"), "says why: {error}");
         assert!(error.contains("lint-allow"), "says what to do: {error}");
+    }
+
+    #[test]
+    fn generic_words_are_read_lowercased_and_must_be_single_words() {
+        let config = parse("[options.generic-error-message]\nextra-generic-words = [\"Falhou\"]\n")
+            .expect("valid words parse");
+        assert_eq!(config.options.extra_generic_words, ["falhou"], "words");
+        let error =
+            parse("[options.generic-error-message]\nextra-generic-words = [\"deu ruim\"]\n")
+                .expect_err("a phrase is not a word")
+                .to_string();
+        assert!(
+            error.contains("extra-generic-words"),
+            "names the key: {error}"
+        );
     }
 
     #[test]

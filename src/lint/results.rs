@@ -865,3 +865,134 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
         }
     }
 }
+
+const GENERIC_RULE: &str = "generic-error-message";
+/// Words that never say what failed. A message made only of these (and stopwords) is the same
+/// message for every failure: this is a floor, so "an error occurred while processing the
+/// request" is caught and a generic sentence with one specific word passes. `invalid`, `input`,
+/// `data` and `value` stay out until measuring shows they cause no false findings.
+const GENERIC_WORDS: [&str; 25] = [
+    "error",
+    "errors",
+    "occurred",
+    "failed",
+    "failure",
+    "something",
+    "went",
+    "wrong",
+    "unexpected",
+    "unknown",
+    "unable",
+    "could",
+    "not",
+    "complete",
+    "process",
+    "processing",
+    "request",
+    "operation",
+    "please",
+    "try",
+    "again",
+    "later",
+    "oops",
+    "issue",
+    "problem",
+];
+const FILLER_WORDS: [&str; 24] = [
+    "a", "an", "the", "while", "during", "to", "of", "in", "on", "at", "for", "with", "and", "or",
+    "is", "was", "has", "have", "been", "be", "it", "this", "that", "s",
+];
+const LOG_AND_ERROR_MACROS: [&str; 5] = ["anyhow", "bail", "eyre", "format_err", "panic"];
+const CONTEXT_METHODS: [&str; 5] = [
+    "context",
+    "with_context",
+    "wrap_err",
+    "wrap_err_with",
+    "expect",
+];
+
+fn is_generic_message(text: &str, extra: &[String]) -> bool {
+    if text.contains('{') {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let content: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !FILLER_WORDS.contains(word))
+        .collect();
+    !content.is_empty()
+        && content
+            .iter()
+            .all(|word| GENERIC_WORDS.contains(word) || extra.iter().any(|added| added == word))
+}
+
+/// The text between the quotes of a string token.
+fn quoted(token: &str) -> String {
+    let open = token.find('"').map_or(0, |at| at + 1);
+    let close = token.rfind('"').unwrap_or(token.len());
+    token
+        .get(open..close.max(open))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Every string a failure is reported with: an `Err(..)` literal, the message of `anyhow!`,
+/// `bail!`, `eyre!` or `panic!`, an argument of `.context(..)` or `.expect(..)`, and an
+/// `#[error("..")]` attribute, each with where it starts.
+fn error_strings(root: &SyntaxNode) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let strings_in = |node: &SyntaxNode| -> Vec<(usize, String)> {
+        node.descendants_with_tokens()
+            .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+            .filter(|tok| tok.kind() == ra_ap_syntax::SyntaxKind::STRING)
+            .map(|tok| (start_of(&tok), quoted(tok.text())))
+            .collect()
+    };
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let is_err = matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+            if path.path().and_then(|full| full.as_single_name_ref()).is_some_and(|name| name.text() == "Err"));
+        if let (true, Some(args)) = (is_err, call.arg_list()) {
+            found.extend(strings_in(args.syntax()));
+        }
+    }
+    for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+        let named = mac
+            .path()
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| LOG_AND_ERROR_MACROS.contains(&name.text()));
+        if let (true, Some(tree)) = (named, mac.token_tree()) {
+            found.extend(strings_in(tree.syntax()).into_iter().take(1));
+        }
+    }
+    for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
+        let named = call
+            .name_ref()
+            .is_some_and(|name| CONTEXT_METHODS.contains(&name.text()));
+        if let (true, Some(args)) = (named, call.arg_list()) {
+            found.extend(strings_in(args.syntax()));
+        }
+    }
+    for attr in root.descendants().filter_map(ast::Attr::cast) {
+        if super::attrs::path_of(&attr) == ["error"] {
+            found.extend(strings_in(attr.syntax()).into_iter().take(1));
+        }
+    }
+    found
+}
+
+fn start_of(tok: &ra_ap_syntax::SyntaxToken) -> usize {
+    tok.text_range().start().into()
+}
+
+pub fn generic_error_messages(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &[String]) {
+    for (offset, text) in error_strings(root) {
+        if cx.in_test_at(root, offset) || !is_generic_message(&text, extra) {
+            continue;
+        }
+        cx.at(
+            offset,
+            GENERIC_RULE,
+            format!("`{text}` would fit any failure, so whoever reads it cannot tell what to fix; say what was being done and what went wrong (the file, the field, the cause)"),
+        );
+    }
+}
