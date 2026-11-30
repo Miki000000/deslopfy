@@ -9,3 +9,15 @@ fn why() {
     // reads the cache first and then the network //~ comment-without-why
     cache();
 }
+
+//@ file: src/titles.rs
+fn titles() {
+    // ===== Actual Benchmarks =====
+    cache();
+    // ---- Suffix Chapters ----
+    cache();
+    // ==========
+    cache();
+    // == Not Enough == //~ comment-without-why
+    cache();
+}

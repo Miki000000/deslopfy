@@ -5,6 +5,7 @@ use tokio::time;
 use tokio::time::{interval, sleep, sleep_until, timeout, Duration};
 
 async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline: Instant) {
+    let (due, hold_ends, settle): (Option<Instant>, Option<Instant>, Settle) = state();
     loop {
         tokio::select! {
             _ = sleep(Duration::from_secs(5)) => {} //~ select-timer-reset
@@ -20,6 +21,18 @@ async fn timers(mut rx: Receiver, mut reader: Reader, mut lines: Lines, deadline
         }
         tokio::select! {
             _ = sleep_until(deadline) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(settle.due.unwrap_or_else(Instant::now).into()) => {}
+            Some(msg) = rx.recv() => handle(msg),
+        }
+        tokio::select! {
+            _ = sleep_until(hold_ends.unwrap_or(Instant::now())) => {}
             Some(msg) = rx.recv() => handle(msg),
         }
         tokio::select! {
@@ -201,6 +214,58 @@ async fn shutdown_ends_the_loop(mut sock: Socket, mut shutdown: Receiver) {
     }
 }
 
+async fn timer_with_every_other_arm_leaving(mut sock: Socket, mut shutdown: Receiver) {
+    loop {
+        tokio::select! {
+            r = timeout(DELAY, sock.read(&mut buf)) => handle(r),
+            _ = shutdown.recv() => break,
+        }
+    }
+}
+
+async fn timer_with_one_other_arm_staying(mut rx: Receiver, mut shutdown: Receiver) {
+    loop {
+        tokio::select! {
+            r = timeout(DELAY, rx.recv()) => handle(r), //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+            _ = shutdown.recv() => break,
+        }
+    }
+}
+
+async fn timer_with_notification_arms(handle: Handle, token: Token) {
+    loop {
+        tokio::select! {
+            () = sleep(POLL) => {}
+            () = handle.sync_requested() => {}
+            _ = token.cancelled() => {}
+            _ = interrupt() => {}
+        }
+    }
+}
+
+async fn timer_with_stream_beside_notification(mut rx: Receiver, handle: Handle) {
+    loop {
+        tokio::select! {
+            () = sleep(POLL) => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle_msg(msg),
+            () = handle.sync_requested() => {}
+        }
+    }
+}
+
+async fn deadline_from_crate_method(state: State, mut rx: Receiver) {
+    loop {
+        let stored_until = state.stored_until();
+        let restart_at = state.restart_at();
+        tokio::select! {
+            () = sleep_until(stored_until.unwrap_or_else(Instant::now)), if stored_until.is_some() => {}
+            () = sleep_until(restart_at.unwrap_or_else(Instant::now)), if restart_at.is_some() => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle(msg),
+        }
+    }
+}
+
 //@ file: src/clock.rs
 fn next_deadline() -> Instant {
     Instant::now() + DELAY
@@ -213,5 +278,16 @@ struct Pump {
 impl Pump {
     fn deadline(&self) -> Instant {
         self.until
+    }
+}
+
+impl State {
+    fn stored_until(&self) -> Option<Instant> {
+        let ends = self.left? + HOLD;
+        (self.shown != self.picked && ends > Instant::now()).then_some(ends)
+    }
+
+    fn restart_at(&self) -> Option<Instant> {
+        self.left.map(|_| Instant::now() + HOLD)
     }
 }

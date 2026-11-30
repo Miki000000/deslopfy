@@ -2,11 +2,12 @@
 //! `dead_code` or an `unused_*` lint, a `cfg_attr` that does the same in one build, and an item
 //! named with a leading `_` so rustc stops looking at it.
 
-use ra_ap_syntax::ast::{self, AstNode as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
 use super::attrs;
+use super::hygiene;
 use super::project::{CrateFacts, FileFacts};
 
 const RULE: &str = "silenced-dead-code";
@@ -143,16 +144,13 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
     let Some(target) = attr.syntax().parent() else {
         return;
     };
+    let name = name_of(&target);
     if cx.in_test(&target)
+        || is_placeholder(&target, name.as_deref())
         || exported(&target)
         || field_is_layout(&target)
         || includes_generated_code(&target)
     {
-        return;
-    }
-    let name = name_of(&target);
-    let anonymous_const = target.kind() == SyntaxKind::CONST && name.is_none();
-    if name.as_deref() == Some("_") || anonymous_const {
         return;
     }
     let tokens = attrs::tokens_of(attr);
@@ -170,6 +168,9 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
         _ => return,
     };
     let Some(lint) = watched(&lints) else { return };
+    if stated_or_conditional(attr, &tokens, &target, name.as_deref()) {
+        return;
+    }
     let referenced = name.as_deref().is_some_and(|known| {
         file.facts
             .is_some_and(|facts| facts.prod_refs.contains(known) || facts.test_refs.contains(known))
@@ -183,9 +184,113 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
             )
         }
         Some(_) if referenced => return,
+        None if hides_members(&target, name.as_deref(), file) => return,
         _ => classify(&target, name.as_deref(), lint, file),
     };
     cx.at(attr.syntax().text_range().start().into(), RULE, msg);
+}
+
+/// `const _`, or an item named `_`: kept for its side effects, never dead.
+fn is_placeholder(target: &SyntaxNode, name: Option<&str>) -> bool {
+    name == Some("_") || (target.kind() == SyntaxKind::CONST && name.is_none())
+}
+
+/// An allow with a stated reason, or on or about code that exists only in some builds: what it
+/// silences cannot be told from here.
+fn stated_or_conditional(
+    attr: &ast::Attr,
+    tokens: &[String],
+    target: &SyntaxNode,
+    name: Option<&str>,
+) -> bool {
+    tokens.iter().any(|tok| tok == "reason")
+        || hygiene::attr_explained(attr)
+        || under_other_cfg(target, Some(attr))
+        || name.is_some_and(|known| used_under_cfg(target, known))
+}
+
+/// Whether the item, or an enclosing one, is built only in some configurations. `cfg(test)` is
+/// left out: the rule already tells apart what only tests use.
+fn under_other_cfg(node: &SyntaxNode, own: Option<&ast::Attr>) -> bool {
+    node.ancestors().any(|ancestor| {
+        attrs::attrs_of(&ancestor).any(|attr| {
+            let tokens = attrs::tokens_of(&attr);
+            own.is_none_or(|skip| skip.syntax() != attr.syntax())
+                && tokens
+                    .iter()
+                    .find(|tok| !matches!(tok.as_str(), "#" | "!" | "["))
+                    .is_some_and(|head| matches!(head.as_str(), "cfg" | "cfg_attr"))
+                && !tokens.iter().any(|tok| tok == "test")
+        })
+    })
+}
+
+/// A mention of `name` in this file that sits under a `cfg`: other files' are not seen.
+fn used_under_cfg(target: &SyntaxNode, name: &str) -> bool {
+    let Some(root) = target.ancestors().last() else {
+        return false;
+    };
+    root.descendants()
+        .filter_map(ast::NameRef::cast)
+        .any(|mention| mention.text() == name && under_other_cfg(mention.syntax(), None))
+}
+
+/// An allow on a type that looks unneeded, while a variant or field may be what it silences:
+/// one never built or read, or facts too thin to tell.
+fn hides_members(target: &SyntaxNode, name: Option<&str>, file: &FileFacts<'_>) -> bool {
+    let Some(known) = name else { return false };
+    let facts = file.facts;
+    let looks_used = facts.is_some_and(|found| found.prod_refs.contains(known))
+        || reachable_from_outside(target, file);
+    looks_used && !compiled_twice(file) && members_unproven(target, facts)
+}
+
+fn members_unproven(target: &SyntaxNode, facts: Option<&CrateFacts>) -> bool {
+    if !matches!(
+        target.kind(),
+        SyntaxKind::ENUM | SyntaxKind::STRUCT | SyntaxKind::UNION
+    ) {
+        return false;
+    }
+    let Some(facts) = facts else { return true };
+    target
+        .descendants()
+        .any(|member| member_unproven(&member, facts))
+}
+
+/// Whether `variant` is built as `Enum::Variant` or, after a `use`, as the bare name.
+fn variant_built(variant: &SyntaxNode, name: &str, facts: &CrateFacts) -> bool {
+    let owner = variant
+        .ancestors()
+        .find_map(ast::Enum::cast)
+        .and_then(|item| item.name());
+    facts.constructed.contains(name)
+        || owner.is_some_and(|owner| {
+            facts
+                .constructed
+                .contains(&format!("{}::{name}", owner.text()))
+        })
+}
+
+/// A variant never built, or a field never read.
+fn member_unproven(member: &SyntaxNode, facts: &CrateFacts) -> bool {
+    let kind = member.kind();
+    if kind == SyntaxKind::VARIANT {
+        ast::Variant::cast(member.clone())
+            .and_then(|variant| variant.name())
+            .is_none_or(|name| !variant_built(member, name.text(), facts))
+    } else if kind == SyntaxKind::RECORD_FIELD {
+        ast::RecordField::cast(member.clone())
+            .and_then(|field| field.name())
+            .is_none_or(|name| !facts.field_reads.contains(name.text()))
+    } else if kind == SyntaxKind::TUPLE_FIELD {
+        member
+            .parent()
+            .and_then(|list| list.children().position(|other| other == *member))
+            .is_none_or(|index| !facts.field_reads.contains(&index.to_string()))
+    } else {
+        false
+    }
 }
 
 /// `all()` is always true, so an allow under it hides the item in every build.
@@ -230,7 +335,7 @@ fn member_message(
     facts: Option<&CrateFacts>,
 ) -> Option<String> {
     if target.kind() == SyntaxKind::VARIANT
-        && !facts.is_some_and(|known_facts| known_facts.constructed.contains(known))
+        && !facts.is_some_and(|known_facts| variant_built(target, known, known_facts))
     {
         return Some(format!(
             "variant `{known}` is never constructed and the allow hides that; construct it or delete it"
@@ -479,5 +584,9 @@ fn underscored_item(cx: &mut Findings<'_>, item: &SyntaxNode, file: &FileFacts<'
             "`{name}` carries a `_` prefix only to silence the dead-code warning, so the item rots unseen; wire it up or delete it"
         )
     };
-    cx.at(item.text_range().start().into(), RULE, msg);
+    let at = item.children().find_map(ast::Name::cast).map_or_else(
+        || item.text_range().start(),
+        |ident| ident.syntax().text_range().start(),
+    );
+    cx.at(at.into(), RULE, msg);
 }

@@ -15,12 +15,12 @@ fn local_ok(a: u8) -> u8 { a }
 fn local_fail(a: u8) -> io::Result<()> { Ok(()) }
 
 async fn dropped_calls(tx: Sender, handle: Handle) {
-    drop(tx.send(1)); //~ drop-call-result
+    drop(tx.send(1));
     remove_file(path).ok(); //~ drop-call-result
-    tx.send(1).ok(); //~ drop-call-result
-    drop(handle.send(1)); //~ drop-call-result
-    drop(events.send(event)); //~ drop-call-result
-    drop(tx.send(1).await); //~ drop-call-result
+    tx.send(1).ok();
+    drop(handle.send(1));
+    drop(events.send(event));
+    drop(tx.send(1).await);
     drop(handle.save(1)); //~ drop-call-result
     drop(handle.touch(1));
     drop(handle.cancel_all()); //~ drop-call-result
@@ -41,7 +41,7 @@ async fn dropped_calls(tx: Sender, handle: Handle) {
 
 async fn dropped_bindings(tx: Sender) {
     let result = tx.send(1);
-    drop(result); //~ drop-call-result
+    drop(result);
     let kept = tx.send(1);
     log(&kept);
     drop(kept);
@@ -51,10 +51,10 @@ async fn dropped_bindings(tx: Sender) {
 }
 
 async fn underscore_bindings(tx: Sender, handle: Handle) {
-    let _sent = tx.send(1); //~ drop-call-result
+    let _sent = tx.send(1);
     let _saved = handle.save(1); //~ drop-call-result
-    let _awaited = tx.send(1).await; //~ drop-call-result
-    let _renamed = handle.send(1); //~ drop-call-result
+    let _awaited = tx.send(1).await;
+    let _renamed = handle.send(1);
     let _builder = std::thread::Builder::new().spawn(work); //~ drop-call-result
     let _checked = tx.send(1)?;
     let _awaited_checked = tx.send(1).await?;
@@ -62,12 +62,45 @@ async fn underscore_bindings(tx: Sender, handle: Handle) {
     let _guard = span.enter();
     let _touched = handle.touch(1);
     let _file = std::fs::remove_file(path); //~ drop-call-result
-    let _ = tx.send(1); //~ drop-call-result
+    let _ = tx.send(1);
     let _ = handle.save(1); //~ drop-call-result
     let _ = tx.send(1)?;
     let _ = span.enter();
     let _ = handle.touch(1);
     let _ = std::fs::remove_file(path); //~ drop-call-result
+}
+
+//@ file: src/not_results.rs
+struct Gate;
+struct Other;
+
+impl Gate {
+    fn shared(&self) -> Result<(), Failure> { Ok(()) }
+    fn only(&self) -> Result<(), Failure> { Ok(()) }
+}
+
+impl Other {
+    fn shared(&self) -> u8 { 0 }
+}
+
+fn dropped_values(gate: Gate, lock: Lock, buf: Buf, one: Router, two: Router, file: File) {
+    drop(gate.shared());
+    drop(gate.only()); //~ drop-call-result
+    let _kept = gate.shared();
+    let _flagged = gate.only(); //~ drop-call-result
+    unsafe { drop(Box::from_raw(p)) }
+    drop(buf.drain(..n));
+    let guard = lock.lock().await;
+    drop(guard);
+    let _guard = lock.write().await;
+    drop(lock.write().await);
+    drop(x.clone());
+    drop(From::from(1));
+    drop(fut.instrument(span));
+    drop(x.into());
+    let _: Router = one.merge(two);
+    let _: io::Result<()> = file.flush(); //~ drop-call-result
+    let _ = file.write(&buf); //~ drop-call-result
 }
 
 
@@ -111,10 +144,10 @@ fn collected(it: Vec<u8>, x: Thing) {
     drop(turbo); //~ drop-call-result
 }
 
-//@ file: src/bevy.rs
+//@ file: src/lookups.rs
 fn system(query: Query<&mut Transform>, mut other: Query<(Entity, &Health)>, store: Store) {
-    let Ok(transform) = query.single() else { return };
-    let Ok(mut health) = other.get_mut(entity) else {
+    let Ok(transform) = query.single() else { return }; //~ swallowed-error
+    let Ok(mut health) = other.get_mut(entity) else { //~ swallowed-error
         return;
     };
     let Ok(value) = store.single() else { return }; //~ swallowed-error
@@ -266,4 +299,18 @@ fn not_results(f: fs::File, mode: u32) {
     let _ = io::copy(&mut f, &mut io::sink()); //~ drop-call-result
     let _ = io::read_to_string(f); //~ drop-call-result
     let _ = fs::File::open("x"); //~ drop-call-result
+}
+
+//@ file: src/in_tests.rs
+fn parse(text: &str) -> Result<u8, Failure> { Ok(0) }
+
+#[test]
+fn expected_error() {
+    match parse("") { Ok(_) => panic!("must fail"), Err(_) => {} }
+    let Ok(_) = parse("") else { return };
+    if let Err(_) = parse("") { return }
+}
+
+fn in_production() {
+    match parse("") { Ok(_) => {}, Err(_) => {} } //~ swallowed-error
 }

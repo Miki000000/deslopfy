@@ -1,4 +1,5 @@
 //@ rules: sql-format
+//@ config: options.sql-format.trusted-wrappers = ["Sql"]
 //@ file: src/store.rs
 const COOKIE_HOST: &str = ".youtube.com";
 
@@ -72,7 +73,64 @@ fn other_macros(name: &str) {
     let plain = "SELECT a FROM t WHERE name = ?";
 }
 
+fn trusted(name: &str) {
+    let marked = AssertSqlSafe(format!("SELECT a FROM t WHERE name = '{name}'"));
+    let pathed = sqlx::AssertSqlSafe(format!("DELETE FROM {name}"));
+    let own = Sql(format!("DELETE FROM {name}"));
+    let other = Untrusted(format!("DELETE FROM {name}")); //~ sql-format
+    let beside = AssertSqlSafe(run(format!("DELETE FROM {name}"))); //~ sql-format
+}
+
+fn fragments(name: &str, a: &str, b: &str, u: &str) {
+    let and = format!(" AND name = '{}'", name); //~ sql-format
+    let named = format!(" WHERE name = '{name}'"); //~ sql-format
+    let like = format!(" OR name LIKE '{name}'"); //~ sql-format
+    let set = format!("SET name <> '{name}'"); //~ sql-format
+    let prose = format!("expected '{}' or '{}'", a, b);
+    let logline = format!("user='{}' action='{}'", u, a);
+    let escaped = format!(" AND name = '{{}}'");
+    let bound = format!(" AND name = {}", a);
+}
+
+#[test]
+fn cleanup() {
+    let table = "t";
+    let drop = format!("DROP TABLE {table}; DELETE FROM {table} WHERE id = {table}");
+    let fragment = format!(" AND name = '{table}'");
+}
+
 //@ file: src/clean.rs
 fn text(name: &str) -> String {
     format!("Delete playlist {name}?")
+}
+//@ file: src/trusted.rs
+fn flows(table: &str, id: u32) {
+    let wrapped = format!("SELECT a FROM {table} WHERE id = 1");
+    run(Sql(wrapped));
+    let mixed = format!("SELECT a FROM {table} WHERE id = 2"); //~ sql-format
+    run(Sql(mixed.clone()));
+    let leaked = format!("SELECT a FROM {table} WHERE id = 3"); //~ sql-format
+    log(&leaked);
+    run(Sql(leaked));
+    let unused = format!("SELECT a FROM {table} WHERE id = 4"); //~ sql-format
+}
+
+fn cols() -> String {
+    "a, b".to_string()
+}
+
+fn shown(row: &str) -> String {
+    format!("{row}.active = 1")
+}
+
+fn fetch() -> String {
+    std::env::var("COLS").unwrap_or_default()
+}
+
+fn own_builders(user: &str) {
+    let ok = format!("SELECT {} FROM t WHERE {}", cols(), shown("c"));
+    let macro_ok = format!("SELECT {} FROM t", columns!());
+    let fetched = format!("SELECT {} FROM t", fetch()); //~ sql-format
+    let arg = format!("SELECT a FROM t WHERE {}", shown(user)); //~ sql-format
+    let macro_var = format!("SELECT {} FROM t", columns!(user)); //~ sql-format
 }

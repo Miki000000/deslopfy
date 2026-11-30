@@ -18,6 +18,53 @@ fn early_return_in_if() {
 }
 
 #[test]
+fn return_in_nested_trait_impl() {
+    struct Chunks { at: usize }
+    impl std::io::Read for Chunks {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at > 3 {
+                return Ok(0);
+            }
+            self.at += 1;
+            Ok(1)
+        }
+    }
+    assert_eq!(read_all(Chunks { at: 0 }), 4, "chunks");
+}
+
+#[test]
+fn return_after_nested_impl_is_still_reported() {
+    struct Chunks;
+    impl Chunks {
+        fn size(&self) -> usize { 1 }
+    }
+    if skip() {
+        return; //~ test-cannot-fail
+    }
+    assert_eq!(Chunks.size(), 1, "size");
+}
+
+#[test]
+fn return_after_waiting_helper() {
+    let Some(into) = pick() else {
+        session.send_enter();
+        session.wait_for(&ran(into));
+        return;
+    };
+    assert!(into.ready(), "ready");
+}
+
+#[test]
+fn return_after_plain_calls() {
+    let Some(into) = pick() else {
+        session.send_enter();
+        session.flush(&ran(into));
+        return; //~ test-cannot-fail
+    };
+    assert!(into.ready(), "ready");
+}
+
+#[test]
 fn early_ok_return() -> Result<(), Failure> {
     if skip() {
         return Ok(()); //~ test-cannot-fail
@@ -269,4 +316,253 @@ fn names_its_dir() {
 
 fn not_a_test_either() {
     std::fs::write("/tmp/x", b"x");
+}
+
+#[test]
+fn unconditional_assert_excuses_the_extra_one() {
+    assert!(cfg.valid(), "valid");
+    if cfg!(windows) {
+        assert!(out.contains("\r\n"), "crlf");
+    }
+}
+
+#[test]
+fn unwrap_excuses_the_extra_one() {
+    let out = run().unwrap();
+    if out.long {
+        assert!(out.ok, "ok");
+    }
+}
+
+#[test]
+fn skip_when_the_shell_is_missing() {
+    if !installed("fish") {
+        eprintln!("skipping: fish is not installed");
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skip_with_println() -> Result<(), Failure> {
+    if !installed("fish") {
+        println!("Skip: no fish");
+        return Ok(());
+    }
+    assert!(run(), "runs");
+    Ok(())
+}
+
+//@ file: src/skips_bad.rs
+#[test]
+fn silent_return_is_not_a_skip() {
+    if !ready("fish") {
+        eprintln!("fish is missing");
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn a_method_of_the_value_under_test_is_not_a_probe() {
+    let outcome = run();
+    if !outcome.is_ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(outcome.ok, "ok");
+}
+
+#[rstest]
+fn rstest_conditional_assert() {
+    if let Some(found) = run() { //~ test-cannot-fail
+        assert_eq!(found, 1, "found");
+    }
+}
+
+//@ file: src/env_skips.rs
+#[test]
+fn skips_without_a_probe_hit() {
+    if !has_command("fish") {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skips_on_a_platform() {
+    if cfg!(not(windows)) {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skips_on_an_old_server() -> Result<(), Failure> {
+    if matches!(server_version_num(), Some(v) if v < 110000) {
+        return Ok(());
+    }
+    assert!(run(), "runs");
+    Ok(())
+}
+
+#[test]
+fn skips_without_a_variable() {
+    if std::env::var("DATABASE").is_err() {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn leaves_on_a_result_of_the_code() {
+    if parse(&text).is_err() {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn leaves_on_an_ordinary_condition() {
+    let rows = load();
+    if rows.len() > 3 {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+//@ file: src/reflexive.rs
+#[test]
+fn partial_eq_floats() {
+    let map = Map::default();
+    assert_eq!(map, map);
+}
+
+#[test]
+fn reflexive_with_the_other_cases() {
+    let (a, b) = (queue(1), queue(2));
+    assert!(a == a);
+    assert_ne!(a, b, "differ");
+}
+
+#[test]
+fn bare_self_comparison() {
+    let width = measure();
+    assert_eq!(width, width, "same"); //~ tautological-assert
+}
+
+//@ file: src/option_field.rs
+#[test]
+fn field_defaults_are_not_failed_calls() {
+    let after = snapshot();
+    assert_eq!(after.usage.output.unwrap_or(0), 0, "no output");
+    let count = after.usage.input;
+    assert_eq!(count.unwrap_or_default(), 0, "no input");
+    assert_eq!(parse(&text).unwrap_or(0), 0, "zero"); //~ masked-test-failure
+}
+
+//@ file: src/skip_comments.rs
+#[test]
+fn comment_above_the_guard() {
+    // The probe may be missing here, so skip this test.
+    if !ready() {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn comment_inside_the_branch() {
+    if !ready() {
+        // skipped when nothing is mounted
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn comment_above_let_else() {
+    // Skipping: no index yet.
+    let Some(index) = load() else {
+        return;
+    };
+    assert_eq!(index.len, 1, "len");
+}
+
+#[test]
+fn comment_without_the_word() {
+    // the probe may be missing
+    if !ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skip_comment_too_far_above() {
+    // skip this test
+    let ready = true;
+
+    if !ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(ready, "ready");
+}
+
+//@ file: src/setup_helpers.rs
+#[test]
+fn needs_a_shell() {
+    let Some(shell) = Shell::open_session(&setup) else {
+        return;
+    };
+    assert!(shell.ready(), "ready");
+}
+
+#[test]
+fn needs_a_locked_tree() {
+    let Some(_locked) = support::ReadOnlyTree::lock_tree(&dir) else {
+        return;
+    };
+    assert!(run(), "runs");
+}
+
+#[test]
+fn production_setup_stays_reported() {
+    let Some(engine) = Engine::open_engine(&setup) else {
+        return; //~ test-cannot-fail
+    };
+    assert!(engine.ready(), "ready");
+}
+
+#[test]
+fn helper_with_more_than_a_return_stays_reported() {
+    let Some(shell) = Shell::open_session(&setup) else {
+        log();
+        return; //~ test-cannot-fail
+    };
+    assert!(shell.ready(), "ready");
+}
+
+pub struct Engine;
+
+impl Engine {
+    pub fn open_engine(setup: &Setup) -> Option<Self> {
+        Some(Self)
+    }
+}
+
+//@ file: src/test_utils/shell.rs
+pub struct Shell;
+
+impl Shell {
+    pub fn open_session(setup: &Setup) -> Option<Self> {
+        Some(Self)
+    }
+}
+
+pub struct ReadOnlyTree;
+
+impl ReadOnlyTree {
+    pub fn lock_tree(dir: &Path) -> Option<Self> {
+        Some(Self)
+    }
 }

@@ -86,9 +86,90 @@ impl fmt::Debug for ByHand {
     }
 }
 
+#[derive(Debug)]
+struct Syn {
+    brace_token: Brace,
+    bracket_token: token::Bracket,
+    paren_token: Token![,],
+}
+
+#[derive(Debug)]
+enum Lex<'a> {
+    Unexpected { token: &'a str }, //~ secret-in-debug
+    Next { token: Token },
+    Cancel { token: CancellationToken },
+    Url { token_url: Url },
+}
+
+#[derive(Debug)]
+struct Qualified2 {
+    session_token: Opaque, //~ secret-in-debug
+    refresh_token: Vec<u8>, //~ secret-in-debug
+    csrf_token: Token, //~ secret-in-debug
+}
+
+#[derive(Debug)]
+struct Sizes {
+    has_password: bool,
+    password_len: usize,
+    cookie_max_age: Duration,
+    secret_at: Instant,
+    secret_time: Option<SystemTime>,
+    password_keys: Vec<u8>, //~ secret-in-debug
+}
+
+#[derive(Debug)]
+struct Told {
+    #[debug(skip)]
+    password: String,
+    #[debug("***")]
+    secret: String,
+    #[derivative(Debug = "ignore")]
+    api_key: String,
+    #[educe(Debug(ignore))]
+    cookie: String,
+    #[serde(skip)]
+    passwd: String, //~ secret-in-debug
+}
+
+#[derive(Debug)]
+struct Password(String); //~ secret-in-debug
+
+#[derive(Debug)]
+struct ApiKey(Vec<u8>); //~ secret-in-debug
+
+#[derive(Debug)]
+struct SecretKey(String); //~ secret-in-debug
+
+#[derive(Debug)]
+struct AuthToken(String); //~ secret-in-debug
+
+#[derive(Debug)]
+struct PasswordLen(usize);
+
+#[derive(Debug)]
+struct Keyed(String);
+
+struct PlainPassword(String);
+
+#[derive(Debug)]
+struct Token(String); //~ secret-in-debug
+
+#[derive(Debug)]
+struct Wrapped(SecretString);
+
 //@ file: src/clean.rs
 #[derive(Debug)]
 struct Plain {
     name: String,
     key: String,
+}
+//@ file: src/locations.rs
+#[derive(Debug)]
+struct Files {
+    db_password_file: Option<PathBuf>,
+    password_dir: String,
+    secret_path: String,
+    api_key: Box<Path>,
+    session_secret: String, //~ secret-in-debug
 }

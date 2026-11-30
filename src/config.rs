@@ -16,7 +16,11 @@ pub const FILE_NAME: &str = "deslopfy.toml";
 
 /// The only per-rule knobs. Lists of what a rule treats as fallible or as deferral language are
 /// deliberately not here: a list a project can edit is a list a project can empty.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent rule option of deslopfy.toml, not a state"
+)]
 pub struct Options {
     /// `magic-number`: callee names (a function, method or path segment such as `Constraint`)
     /// whose literal arguments read as a table where they are written and need no name.
@@ -30,9 +34,38 @@ pub struct Options {
     /// `generic-error-message`: words of the project's language that never say what failed,
     /// added to the built-in English ones.
     pub extra_generic_words: Vec<String>,
+    /// `bool-literal-arg`: whether calls in test code are left alone.
+    pub bool_literal_skip_tests: bool,
+    /// `sql-format`: names of functions or types of the project that take SQL text they build
+    /// safely, added to the built-in ones.
+    pub trusted_sql_wrappers: Vec<String>,
+    /// `drop-call-result`: whether a dropped channel `send` is reported too.
+    pub report_channel_sends: bool,
+    /// `redundant-comment`: whether comments in test code are left alone, where most of them
+    /// label test data.
+    pub redundant_comment_skip_tests: bool,
+    /// `blanket-expect`: whether attributes in test code are left alone.
+    pub blanket_expect_skip_tests: bool,
     /// `[options.<rule>]` tables of the project's own rules, as written; the rule's check reads
     /// its table through [`Options::custom`] and decides what its keys mean.
     custom: BTreeMap<String, toml::Table>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            exempt_callees: Vec::new(),
+            extra_field_words: Vec::new(),
+            extra_why_words: Vec::new(),
+            extra_generic_words: Vec::new(),
+            bool_literal_skip_tests: true,
+            trusted_sql_wrappers: Vec::new(),
+            report_channel_sends: false,
+            redundant_comment_skip_tests: true,
+            blanket_expect_skip_tests: false,
+            custom: BTreeMap::new(),
+        }
+    }
 }
 
 impl Options {
@@ -87,6 +120,11 @@ struct RawOptions {
     secret_in_debug: RawSecretInDebug,
     comment_without_why: RawCommentWithoutWhy,
     generic_error_message: RawGenericErrorMessage,
+    bool_literal_arg: RawSkipTests,
+    sql_format: RawSqlFormat,
+    drop_call_result: RawDropCallResult,
+    redundant_comment: RawSkipTests,
+    blanket_expect: RawBlanketExpect,
     #[serde(flatten)]
     custom: BTreeMap<String, toml::Table>,
 }
@@ -115,16 +153,101 @@ struct RawGenericErrorMessage {
     extra_generic_words: Vec<String>,
 }
 
-/// Every option table that is not a built-in rule's must name a rule of a custom check, or a
-/// typo in a table name would silently configure nothing.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawSkipTests {
+    skip_tests: bool,
+}
+
+impl Default for RawSkipTests {
+    fn default() -> Self {
+        Self { skip_tests: true }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawSqlFormat {
+    trusted_wrappers: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawDropCallResult {
+    channel_sends: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawBlanketExpect {
+    skip_tests: bool,
+}
+
+impl RawOptions {
+    fn into_options(self) -> Options {
+        Options {
+            custom: self.custom,
+            exempt_callees: self.magic_number.exempt_callees,
+            extra_field_words: self.secret_in_debug.extra_field_words,
+            extra_why_words: self.comment_without_why.extra_why_words,
+            extra_generic_words: self
+                .generic_error_message
+                .extra_generic_words
+                .iter()
+                .map(|word| word.to_lowercase())
+                .collect(),
+            bool_literal_skip_tests: self.bool_literal_arg.skip_tests,
+            trusted_sql_wrappers: self.sql_format.trusted_wrappers,
+            report_channel_sends: self.drop_call_result.channel_sends,
+            redundant_comment_skip_tests: self.redundant_comment.skip_tests,
+            blanket_expect_skip_tests: self.blanket_expect.skip_tests,
+        }
+    }
+}
+
+/// Every option table that is not a built-in rule's must name a rule of a custom check, and
+/// hold only the keys that rule declares, with the types it declares, or a typo would silently
+/// configure nothing.
 fn check_custom_tables(options: &RawOptions, rules: &[RuleInfo]) -> Result<(), Error> {
-    for name in options.custom.keys() {
-        let custom_rule = rules
+    for (name, table) in &options.custom {
+        let Some(rule) = rules
             .iter()
-            .any(|rule| rule.name == name && !is_builtin(rule.name));
-        if !custom_rule {
+            .find(|rule| rule.name == name && !is_builtin(rule.name))
+        else {
             return Err(Error::Setup(format!(
-                "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why and generic-error-message options, and any other table must name a rule of your own checks"
+                "{FILE_NAME}: unknown option table [options.{name}]; built-in rules take only magic-number, secret-in-debug, comment-without-why, generic-error-message, bool-literal-arg, sql-format, drop-call-result, redundant-comment and blanket-expect options, and any other table must name a rule of your own checks"
+            )));
+        };
+        check_custom_options(rule, table)?;
+    }
+    Ok(())
+}
+
+fn check_custom_options(rule: &RuleInfo, table: &toml::Table) -> Result<(), Error> {
+    let name = rule.name;
+    if rule.options.is_empty() {
+        return Err(Error::Setup(format!(
+            "{FILE_NAME}: [options.{name}] is not accepted; rule `{name}` declares no options, so remove the table or declare them with `RuleInfo::with_options`"
+        )));
+    }
+    let accepted: Vec<String> = rule
+        .options
+        .iter()
+        .map(|(key, kind)| format!("{key} ({})", kind.label()))
+        .collect();
+    for (key, value) in table {
+        let Some((_, kind)) = rule.options.iter().find(|(declared, _)| declared == key) else {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: unknown option `{key}` in [options.{name}]; rule `{name}` accepts: {}",
+                accepted.join(", ")
+            )));
+        };
+        if !kind.accepts(value) {
+            return Err(Error::Setup(format!(
+                "{FILE_NAME}: option `{key}` of [options.{name}] must be {}, found {}; rule `{name}` accepts: {}",
+                kind.label(),
+                value.type_str(),
+                accepted.join(", ")
             )));
         }
     }
@@ -191,19 +314,7 @@ impl Config {
         }
         config.exclude = raw.paths.exclude;
         check_custom_tables(&raw.options, rules)?;
-        config.options = Options {
-            custom: raw.options.custom,
-            exempt_callees: raw.options.magic_number.exempt_callees,
-            extra_field_words: raw.options.secret_in_debug.extra_field_words,
-            extra_why_words: raw.options.comment_without_why.extra_why_words,
-            extra_generic_words: raw
-                .options
-                .generic_error_message
-                .extra_generic_words
-                .iter()
-                .map(|word| word.to_lowercase())
-                .collect(),
-        };
+        config.options = raw.options.into_options();
         if config
             .options
             .extra_generic_words
@@ -258,18 +369,53 @@ mod tests {
     use super::Config;
     use crate::error::Error;
     use crate::rules::RULES;
-    use crate::rules::{RuleInfo, Tier};
+    use crate::rules::{OptionKind, RuleInfo, Tier};
+
+    const SYSTEMS: [(&str, OptionKind); 2] = [
+        ("systems", OptionKind::Strings),
+        ("allowed-files", OptionKind::Integer),
+    ];
+
+    #[test]
+    fn a_custom_rule_option_must_be_declared_and_of_its_type() {
+        let mut rules = RULES.to_vec();
+        rules.push(
+            RuleInfo::new("unwrap-in-system", Tier::Default, "s", "w", "f").with_options(&SYSTEMS),
+        );
+        rules.push(RuleInfo::new("plain-rule", Tier::Default, "s", "w", "f"));
+        let message = |text: &str| Config::parse(text, &rules).expect_err(text).to_string();
+        let typo = message("[options.unwrap-in-system]\nalowed-files = 3\n");
+        assert!(
+            typo.contains("alowed-files")
+                && typo.contains("unwrap-in-system")
+                && typo.contains("allowed-files"),
+            "names the key, the rule and the accepted keys: {typo}"
+        );
+        let wrong = message("[options.unwrap-in-system]\nallowed-files = \"3\"\n");
+        assert!(
+            wrong.contains("an integer") && wrong.contains("string"),
+            "says expected and found: {wrong}"
+        );
+        let list = message("[options.unwrap-in-system]\nsystems = [1]\n");
+        assert!(list.contains("a list of strings"), "{list}");
+        let none = message("[options.plain-rule]\nx = 1\n");
+        assert!(none.contains("declares no options"), "{none}");
+        assert!(
+            Config::parse(
+                "[options.unwrap-in-system]\nsystems = [\"a\"]\nallowed-files = 3\n",
+                &rules
+            )
+            .is_ok(),
+            "declared keys of the right type pass"
+        );
+    }
 
     #[test]
     fn a_custom_rule_gets_its_options_table_and_an_unknown_table_is_an_error() {
         let mut rules = RULES.to_vec();
-        rules.push(RuleInfo::new(
-            "unwrap-in-system",
-            Tier::Default,
-            "s",
-            "w",
-            "f",
-        ));
+        rules.push(
+            RuleInfo::new("unwrap-in-system", Tier::Default, "s", "w", "f").with_options(&SYSTEMS),
+        );
         let config = Config::parse(
             "[options.unwrap-in-system]\nsystems = [\"physics\"]\n",
             &rules,
@@ -371,5 +517,55 @@ mod tests {
         assert_eq!(config.options.exempt_callees, ["mode"], "callees");
         assert_eq!(config.options.extra_field_words, ["sapisid"], "words");
         assert_eq!(config.options.extra_why_words, ["porque"], "why words");
+    }
+
+    #[test]
+    fn new_option_tables_parse_with_their_defaults() {
+        let defaults = parse("").expect("empty config parses");
+        assert!(defaults.options.bool_literal_skip_tests, "skips tests");
+        assert!(
+            defaults.options.trusted_sql_wrappers.is_empty(),
+            "no wrappers"
+        );
+        assert!(!defaults.options.report_channel_sends, "sends not reported");
+        assert!(
+            defaults.options.redundant_comment_skip_tests,
+            "comments in tests skipped"
+        );
+        assert!(
+            !defaults.options.blanket_expect_skip_tests,
+            "allows in tests reported"
+        );
+        assert_eq!(
+            defaults.options,
+            super::Options::default(),
+            "same as default"
+        );
+        let config = parse(
+            "[options.bool-literal-arg]\nskip-tests = false\n[options.sql-format]\ntrusted-wrappers = [\"Sql\"]\n[options.drop-call-result]\nchannel-sends = true\n[options.redundant-comment]\nskip-tests = false\n[options.blanket-expect]\nskip-tests = true\n",
+        )
+        .expect("each key parses");
+        assert!(!config.options.bool_literal_skip_tests, "skip-tests");
+        assert_eq!(config.options.trusted_sql_wrappers, ["Sql"], "wrappers");
+        assert!(config.options.report_channel_sends, "channel-sends");
+        assert!(
+            !config.options.redundant_comment_skip_tests,
+            "comment skip-tests"
+        );
+        assert!(config.options.blanket_expect_skip_tests, "allow skip-tests");
+    }
+
+    #[test]
+    fn new_option_tables_reject_unknown_keys_and_wrong_types() {
+        for text in [
+            "[options.bool-literal-arg]\nskip = true\n",
+            "[options.sql-format]\nwrappers = []\n",
+            "[options.drop-call-result]\nsends = true\n",
+            "[options.bool-literal-arg]\nskip-tests = \"yes\"\n",
+            "[options.sql-format]\ntrusted-wrappers = \"Sql\"\n",
+            "[options.drop-call-result]\nchannel-sends = 1\n",
+        ] {
+            assert!(parse(text).is_err(), "rejected: {text}");
+        }
     }
 }

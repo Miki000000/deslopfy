@@ -23,6 +23,8 @@ pub struct File {
     pub text: String,
     /// The crate and module it belongs to.
     pub location: Location,
+    /// The package's declared minimum Rust version, if any.
+    pub rust_version: Option<String>,
 }
 
 /// The workspace the command runs in.
@@ -32,6 +34,9 @@ pub struct Workspace {
     pub root: PathBuf,
     /// Every file of every member package, sorted by path.
     pub files: Vec<File>,
+    /// Paths of `.rs` files that are not valid UTF-8, so they could not be read as text; kept
+    /// apart so `paths.exclude` can drop them before anyone warns about them.
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +49,7 @@ struct Metadata {
 struct Package {
     name: String,
     manifest_path: PathBuf,
+    rust_version: Option<String>,
 }
 
 /// Reads the workspace that contains `dir`.
@@ -66,6 +72,7 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
     }
     let metadata: Metadata = serde_json::from_slice(&output.stdout).map_err(Error::Json)?;
     let mut files = Vec::new();
+    let mut unreadable = Vec::new();
     for package in &metadata.packages {
         let manifest_dir = package
             .manifest_path
@@ -75,17 +82,28 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
             &metadata.workspace_root,
             manifest_dir,
             &package.name,
+            package.rust_version.as_deref(),
+            &mut unreadable,
         )?);
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files.dedup_by(|left, right| left.path == right.path);
+    unreadable.sort();
+    unreadable.dedup();
     Ok(Workspace {
         root: metadata.workspace_root,
         files,
+        unreadable,
     })
 }
 
-fn package_files(root: &Path, package_dir: &Path, name: &str) -> Result<Vec<File>, Error> {
+fn package_files(
+    root: &Path,
+    package_dir: &Path,
+    name: &str,
+    rust_version: Option<&str>,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<File>, Error> {
     let mut paths = Vec::new();
     for dir in SOURCE_DIRS {
         rust_files(&package_dir.join(dir), &mut paths)?;
@@ -94,17 +112,20 @@ fn package_files(root: &Path, package_dir: &Path, name: &str) -> Result<Vec<File
     if build_script.is_file() {
         paths.push(build_script);
     }
-    paths
-        .into_iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(&path).map_err(Error::at(&path))?;
-            Ok(File {
+    let mut files = Vec::new();
+    for path in paths {
+        let bytes = std::fs::read(&path).map_err(Error::at(&path))?;
+        match String::from_utf8(bytes) {
+            Ok(text) => files.push(File {
                 path: slashed(root, &path),
                 text,
                 location: Location::in_package(name, &slashed(package_dir, &path)),
-            })
-        })
-        .collect()
+                rust_version: rust_version.map(str::to_owned),
+            }),
+            Err(_) => unreadable.push(slashed(root, &path)),
+        }
+    }
+    Ok(files)
 }
 
 fn slashed(base: &Path, path: &Path) -> String {
@@ -136,51 +157,62 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Removes the files `patterns` match. A pattern that matches nothing is an error, because a
-/// renamed or mistyped path would otherwise leave its files linted, or a rule skipped, unseen.
-pub fn exclude(files: Vec<File>, patterns: &[String]) -> Result<Vec<File>, Error> {
-    for pattern in patterns {
-        if !files.iter().any(|file| glob::matches(pattern, &file.path)) {
-            return Err(Error::Setup(format!(
-                "paths.exclude `{pattern}` matches no file, so it excludes nothing; fix the glob or remove it from deslopfy.toml"
-            )));
+impl Workspace {
+    /// Removes the files `patterns` match, readable or not. A pattern that matches nothing is an
+    /// error, because a renamed or mistyped path would otherwise leave its files linted, or a
+    /// rule skipped, unseen.
+    pub fn exclude(&mut self, patterns: &[String]) -> Result<(), Error> {
+        for pattern in patterns {
+            let any = self.files.iter().map(|file| &file.path);
+            if !any
+                .chain(&self.unreadable)
+                .any(|path| glob::matches(pattern, path))
+            {
+                return Err(Error::Setup(format!(
+                    "paths.exclude `{pattern}` matches no file, so it excludes nothing; fix the glob or remove it from deslopfy.toml"
+                )));
+            }
         }
+        let excluded = |path: &String| patterns.iter().any(|pattern| glob::matches(pattern, path));
+        self.files.retain(|file| !excluded(&file.path));
+        self.unreadable.retain(|path| !excluded(path));
+        Ok(())
     }
-    Ok(files
-        .into_iter()
-        .filter(|file| {
-            !patterns
-                .iter()
-                .any(|pattern| glob::matches(pattern, &file.path))
-        })
-        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{File, exclude};
+    use super::{File, Workspace};
     use crate::lint::Location;
 
-    fn files(paths: &[&str]) -> Vec<File> {
-        paths
-            .iter()
-            .map(|path| File {
-                path: (*path).to_owned(),
-                text: String::new(),
-                location: Location::in_package("pkg", path),
-            })
-            .collect()
+    fn workspace(paths: &[&str]) -> Workspace {
+        Workspace {
+            root: ".".into(),
+            files: paths
+                .iter()
+                .map(|path| File {
+                    path: (*path).to_owned(),
+                    text: String::new(),
+                    location: Location::in_package("pkg", path),
+                    rust_version: None,
+                })
+                .collect(),
+            unreadable: vec!["tests/latin1.rs".to_owned()],
+        }
     }
 
     #[test]
     fn exclude_removes_matches_and_rejects_dead_globs() {
-        let kept = exclude(
-            files(&["src/a.rs", "benches/b.rs"]),
-            &["benches/**".to_owned()],
-        )
-        .expect("a matching glob is accepted");
-        assert_eq!(kept.len(), 1, "the bench file is gone");
-        let dead = exclude(files(&["src/a.rs"]), &["nothing/**".to_owned()])
+        let mut kept = workspace(&["src/a.rs", "benches/b.rs"]);
+        kept.exclude(&["benches/**".to_owned(), "tests/*".to_owned()])
+            .expect("a matching glob is accepted");
+        assert_eq!(kept.files.len(), 1, "the bench file is gone");
+        assert!(
+            kept.unreadable.is_empty(),
+            "the unreadable file is gone too"
+        );
+        let dead = workspace(&["src/a.rs"])
+            .exclude(&["nothing/**".to_owned()])
             .expect_err("a glob that matches nothing is an error")
             .to_string();
         assert!(dead.contains("nothing/**"), "names the glob: {dead}");

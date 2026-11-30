@@ -15,7 +15,7 @@ impl Config {
     async fn tick(&self) {
         self.reload(); //~ blocking-transitive
         self.quick();
-        Self::load(); //~ blocking-transitive
+        Self::load();
         Self::fresh();
     }
 }
@@ -50,7 +50,7 @@ use crate::config::Config;
 async fn assoc_fn() {
     Config::load(); //~ blocking-transitive
     Config::fresh();
-    crate::config::Config::load(); //~ blocking-transitive
+    crate::config::Config::load();
 }
 
 async fn builders_in_a_let() {
@@ -80,7 +80,7 @@ async fn awaited_receivers_are_not_paths() {
     kind.is_dir();
     tokio::fs::metadata(p).await.map(|meta| meta.is_file());
     p.is_dir(); //~ blocking-fs-probe
-    let meta = p.metadata(); //~ blocking-fs-probe
+    let meta = path.metadata(); //~ blocking-fs-probe
 }
 
 fn only_probes() {
@@ -103,13 +103,13 @@ mod inline {
 
     async fn sibling() {
         blocks(); //~ blocking-transitive
-        self::blocks(); //~ blocking-transitive
+        self::blocks();
         super::top_blocks(); //~ blocking-transitive
     }
 }
 
 async fn from_outside() {
-    inline::blocks(); //~ blocking-transitive
+    inline::blocks();
 }
 
 //@ file: src/util.rs

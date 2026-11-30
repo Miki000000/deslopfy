@@ -34,10 +34,10 @@ struct App {
 
 impl App {
     async fn field(&self) {
-        self.store.load(); //~ blocking-transitive
-        self.shared.load(); //~ blocking-transitive
-        self.boxed.load(); //~ blocking-transitive
-        self.counted.load(); //~ blocking-transitive
+        self.store.load(); //~ blocking-transitive: reached from 7 async functions
+        self.shared.load();
+        self.boxed.load();
+        self.counted.load();
         self.other.load();
         self.store.peek();
         self.size.load();
@@ -46,30 +46,30 @@ impl App {
 }
 
 async fn parameters(store: &Store, shared: Arc<Store>, other: &mut Other, plain: u8) {
-    store.load(); //~ blocking-transitive
-    shared.load(); //~ blocking-transitive
+    store.load();
+    shared.load();
     other.load();
     plain.load();
 }
 
 async fn annotated() {
     let store: Store = make();
-    store.load(); //~ blocking-transitive
+    store.load();
     let shared: Arc<Store> = make();
-    shared.load(); //~ blocking-transitive
+    shared.load();
     let other: Other = make();
     other.load();
 }
 
 async fn constructed() -> Result<(), Failure> {
     let store = Store::new();
-    store.load(); //~ blocking-transitive
+    store.load();
     let opened = Store::open("x")?;
-    opened.load(); //~ blocking-transitive
+    opened.load();
     let maybe = Store::maybe().expect("present");
-    maybe.load(); //~ blocking-transitive
+    maybe.load();
     let full = crate::store::Store::new();
-    full.load(); //~ blocking-transitive
+    full.load();
     let result = Store::open("x");
     result.load();
     let wrongly = Store::new()?;
@@ -90,7 +90,7 @@ async fn shadowed(other: Other) {
         let outer = make_other();
         outer.load();
     }
-    outer.load(); //~ blocking-transitive
+    outer.load();
 }
 
 async fn parameter_shadowed(store: &Store) {
@@ -111,7 +111,7 @@ async fn bound_by_patterns(items: Vec<u8>) {
 async fn visible_after_inner_patterns(items: Vec<u8>) {
     let store = Store::new();
     for store in items { store.peek(); }
-    store.load(); //~ blocking-transitive
+    store.load();
 }
 
 fn sync_helper(store: &Store) {
@@ -119,7 +119,7 @@ fn sync_helper(store: &Store) {
 }
 
 async fn through_helper(store: &Store) {
-    sync_helper(store); //~ blocking-transitive
+    sync_helper(store);
 }
 
 //@ file: src/a.rs
@@ -151,6 +151,11 @@ pub struct Client;
 
 impl Client {
     pub fn get(&self) { std::fs::read(p); }
+    pub fn new() -> Self { std::fs::read(p); Self }
+}
+
+async fn own_constructor() {
+    Client::new(); //~ blocking-transitive
 }
 
 //@ file: src/http.rs
@@ -159,4 +164,9 @@ use reqwest::Client as Http;
 async fn external_type(client: &reqwest::Client, aliased: Http) {
     client.get();
     aliased.get();
+}
+
+async fn foreign_constructor() {
+    reqwest::Client::new();
+    Http::new();
 }

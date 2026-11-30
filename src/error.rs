@@ -11,6 +11,8 @@ pub enum Error {
     Setup(String),
     /// `deslopfy.toml` is not valid TOML or has a key of the wrong shape.
     Config(toml::de::Error),
+    /// `deslopfy-baseline.toml` is not valid TOML or has a count of the wrong shape.
+    Baseline(toml::de::Error),
     /// A file or directory could not be read or written.
     Io {
         /// What was being accessed, so the message names the path.
@@ -43,6 +45,10 @@ impl fmt::Display for Error {
                 out,
                 "deslopfy.toml: {source}\nfix the key above; `cargo deslopfy rules` lists rule names and the README lists the options"
             ),
+            Self::Baseline(source) => write!(
+                out,
+                "deslopfy-baseline.toml: {source}\nregenerate it with `cargo deslopfy baseline`"
+            ),
             Self::Io { what, source } => write!(out, "cannot access {what}: {source}"),
             Self::Json(source) => write!(out, "cannot read `cargo metadata` output: {source}"),
             Self::Serialize(source) => write!(out, "cannot write the baseline: {source}"),
@@ -53,7 +59,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Config(source) => Some(source),
+            Self::Config(source) | Self::Baseline(source) => Some(source),
             Self::Io { source, .. } => Some(source),
             Self::Json(source) => Some(source),
             Self::Serialize(source) => Some(source),

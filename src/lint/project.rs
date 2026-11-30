@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ra_ap_syntax::ast::{
     self, AstNode as _, HasGenericArgs as _, HasName as _, HasVisibility as _,
 };
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{Parse, SyntaxKind, SyntaxNode};
 
 use super::blocking::{self, Site};
 use super::paths::{Uses, segments};
@@ -18,10 +18,13 @@ pub struct SourceRef<'a> {
     pub path: &'a str,
     pub text: &'a str,
     pub location: &'a Location,
+    /// The package's declared minimum Rust version, if any.
+    pub rust_version: Option<&'a str>,
 }
 
 /// Which crate a file belongs to and its module path in it. `src/` is one crate (library and
-/// binaries together); each file of `tests/`, `benches/`, `examples/` and `build.rs` is its own.
+/// binaries together); all files of `tests/` are one crate, since they share helpers through
+/// `mod common;`; each file of `benches/`, `examples/` and `build.rs` is its own.
 /// shortcut: `#[path]` and `mod` declarations are not followed, a file is placed by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
@@ -32,23 +35,45 @@ pub struct Location {
 impl Location {
     /// `rel` is the file's path inside the package, with `/` separators.
     pub fn in_package(package: &str, rel: &str) -> Self {
-        rel.strip_prefix("src/").map_or_else(
-            || Self {
-                krate: format!("{package}:{rel}"),
-                module: vec!["crate".to_owned()],
-            },
-            |inside| Self {
+        if let Some(inside) = rel.strip_prefix("src/") {
+            return Self {
                 krate: package.to_owned(),
                 module: module_of(inside),
-            },
-        )
+            };
+        }
+        if let Some(inside) = rel.strip_prefix("tests/") {
+            let module = if inside.contains('/') {
+                module_of(inside)
+            } else {
+                vec!["crate".to_owned()]
+            };
+            return Self {
+                krate: format!("{package}:tests"),
+                module,
+            };
+        }
+        Self {
+            krate: format!("{package}:{rel}"),
+            module: vec!["crate".to_owned()],
+        }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct Project {
     crates: BTreeMap<String, CrateFacts>,
+    /// `src/a/tests` for a `#[cfg(test)] mod tests;` in `src/a.rs`: the file `<it>.rs` and
+    /// everything under `<it>/` is test code although no attribute in it says so.
+    test_modules: BTreeSet<String>,
+    /// Each file's parse by path, so the tree of a file is built once for the project, the
+    /// rules and the syntax-error warning.
+    parses: BTreeMap<String, Parse<ast::SourceFile>>,
 }
+
+const _: () = {
+    const fn shared_across_threads<T: Send + Sync>() {}
+    shared_across_threads::<Parse<ast::SourceFile>>();
+};
 
 /// A crate function as calls name it: a module path, or `Type::name` for anything defined in
 /// an `impl` or `trait`, however many files or modules that `impl` is split over.
@@ -139,8 +164,15 @@ pub struct CrateFacts {
     /// some definition of that name and arity declares a `Result` in its return type.
     pub(crate) method_returns: BTreeMap<(String, usize), bool>,
     pub(crate) function_returns: BTreeMap<(String, usize), bool>,
-    /// How many functions of each name read the clock (`Instant::now()`), so a deadline taken
-    /// from one is computed afresh on every call.
+    /// Same keys, true only when every definition declares a `Result`.
+    every_method_returns: BTreeMap<(String, usize), bool>,
+    every_function_returns: BTreeMap<(String, usize), bool>,
+    /// `(name, arity, is_method)`, true only when every definition returns `Result<_, E>` with
+    /// `E` equal to `Self` or to the written type of one of its parameters: the `Err` hands a
+    /// value back instead of reporting a failure.
+    hands_back: BTreeMap<(String, usize, bool), bool>,
+    /// How many functions of each name read the clock (`Instant::now()`, other than to compare
+    /// with it), so a deadline taken from one is computed afresh on every call.
     pub(crate) clock_fns: BTreeMap<String, usize>,
     /// How many functions of the crate share each name, so a name that is not unique is never
     /// trusted to mean one function.
@@ -161,7 +193,8 @@ pub struct CrateFacts {
     pub(crate) field_reads: BTreeSet<String>,
     /// Names written as a value or call or in a struct-literal path (`Msg::Quit`,
     /// `Msg::Move(..)`, `Msg::Resize { .. }`), as opposed to in a pattern: what builds an enum
-    /// variant, so a variant only matched on is never constructed.
+    /// variant, so a variant only matched on is never constructed. A qualified path is kept as
+    /// `Enum::Variant` (`Self` resolved to the `impl` type), a bare one as `Variant`.
     pub(crate) constructed: BTreeSet<String>,
     /// Modules declared `pub mod name`, and whether the crate has a `src/lib.rs`, to tell an item
     /// reachable from outside from one only the crate itself can see.
@@ -175,6 +208,8 @@ pub struct CrateFacts {
     /// a name in the first and not the second comes from a `#[macro_use] extern crate`.
     pub(crate) bare_macros: BTreeSet<String>,
     pub(crate) local_macros: BTreeSet<String>,
+    /// Names of macros that have an arm whose body can fail a test.
+    failing_macros: BTreeSet<String>,
     /// Names of non-test functions whose body can itself fail a test (`unwrap`, `expect`, an
     /// assertion, a panic), so a test that calls one is not empty.
     pub(crate) helper_fns: Vec<HelperFn>,
@@ -183,6 +218,9 @@ pub struct CrateFacts {
     /// Per helper name: how many helpers have it and how many of them can fail a test, so an
     /// unqualified call is trusted when every function it may reach can fail.
     pub(crate) helper_names: BTreeMap<String, (usize, usize)>,
+    /// `(owner, name)` of every function defined in test code: a test file, a `#[cfg(test)]`
+    /// item, or a module or file named like test support.
+    pub(crate) test_defined: BTreeSet<(Option<String>, String)>,
     /// Names of functions whose first parameter has the same type as the `Ok` of their result,
     /// so falling back to the argument leaves it unchanged (`fn normalize(s: String) -> Result<String, _>`).
     pub(crate) identity_fns: BTreeSet<String>,
@@ -197,9 +235,19 @@ pub struct CrateFacts {
     pub(crate) constructors: BTreeMap<(String, String), bool>,
     functions: BTreeMap<FnKey, FnInfo>,
     blocking: BTreeMap<FnKey, Blocking>,
+    /// Per blocking leaf (`what at file:line`): every async call site that reaches it, as
+    /// `(file, offset)` to the enclosing function, so one finding can stand for all of them.
+    reach: BTreeMap<String, BTreeMap<(String, usize), String>>,
 }
 
 impl CrateFacts {
+    /// Whether a `macro_rules!` of the crate called `name` has an arm that writes an assertion,
+    /// `unwrap`, `expect` or panic, so a test that calls the macro can fail through it.
+    #[must_use]
+    pub fn macro_can_fail(&self, name: &str) -> bool {
+        self.failing_macros.contains(name)
+    }
+
     /// Whether the crate defines a type (struct, enum, union or trait) called `name`.
     #[must_use]
     pub fn defines_type(&self, name: &str) -> bool {
@@ -246,6 +294,18 @@ impl CrateFacts {
         }
     }
 
+    /// The chain of the first of `keys` that blocks, with its leaf (the last hop).
+    pub(crate) fn blocking_chain_of(&self, keys: &[FnKey]) -> Option<(String, String)> {
+        let chain = keys.iter().find_map(|key| self.blocking_chain(key))?;
+        let leaf = chain.rsplit(" → ").next().unwrap_or_default().to_owned();
+        Some((chain, leaf))
+    }
+
+    /// Every async call site that reaches `leaf`, in crate order.
+    pub(crate) fn blocking_reach(&self, leaf: &str) -> Option<&BTreeMap<(String, usize), String>> {
+        self.reach.get(leaf)
+    }
+
     /// Whether a free or associated function of the crate named `name` with `arity` parameters
     /// returns a `Result`: `Some(true)` when some definition of that name and arity declares
     /// one, `Some(false)` when none does, `None` when the crate has no such function. A name is
@@ -261,6 +321,44 @@ impl CrateFacts {
     #[must_use]
     pub fn method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
         self.method_returns.get(&(name.to_owned(), arity)).copied()
+    }
+
+    /// Like [`CrateFacts::function_returns_result`], but `Some(true)` only when every
+    /// definition of that name and arity declares a `Result`, so a call cannot mean one that
+    /// does not.
+    #[must_use]
+    pub fn every_function_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.every_function_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
+    }
+
+    /// [`CrateFacts::every_function_returns_result`] for methods (`self` not counted in `arity`).
+    #[must_use]
+    pub fn every_method_returns_result(&self, name: &str, arity: usize) -> Option<bool> {
+        self.every_method_returns
+            .get(&(name.to_owned(), arity))
+            .copied()
+    }
+
+    /// Whether every crate method called `name` with `arity` parameters returns its own `Self`
+    /// or one of its parameters in the `Err` of a `Result`.
+    #[must_use]
+    pub fn method_hands_back_error(&self, name: &str, arity: usize) -> bool {
+        self.hands_back_for((name, arity, true))
+    }
+
+    /// [`CrateFacts::method_hands_back_error`] for free and associated functions.
+    #[must_use]
+    pub fn function_hands_back_error(&self, name: &str, arity: usize) -> bool {
+        self.hands_back_for((name, arity, false))
+    }
+
+    fn hands_back_for(&self, (name, arity, is_method): (&str, usize, bool)) -> bool {
+        self.hands_back
+            .get(&(name.to_owned(), arity, is_method))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// How many functions and methods of the crate are called `name`: a call by a name that
@@ -302,6 +400,15 @@ impl CrateFacts {
                 self.failing_helpers
                     .contains(&(Some(owner.to_owned()), name.to_owned()))
             })
+    }
+
+    /// Whether a call may reach a function defined in test code (shortcut: an unqualified or
+    /// module-qualified name matches a free function of that name, production ones included).
+    pub fn calls_test_code(&self, qualifier: Option<&str>, name: &str) -> bool {
+        let owner = qualifier
+            .filter(|owner| self.types.contains(*owner))
+            .map(str::to_owned);
+        self.test_defined.contains(&(owner, name.to_owned()))
     }
 
     /// Fixed point over the helper calls: a helper fails a test if its body can or if it calls
@@ -457,26 +564,36 @@ impl FileOrigin {
 pub struct FileFacts<'p> {
     pub facts: Option<&'p CrateFacts>,
     pub origin: FileOrigin,
+    /// Whether the whole file is test code: under `tests/`, or declared by a test-only `mod x;`.
+    pub is_test_file: bool,
 }
 
 impl Project {
     /// Reads every file once, so rules that follow calls across files see the whole crate.
     pub fn build(files: &[SourceRef<'_>]) -> Self {
+        let mut project = Self::default();
         let parsed: Vec<(&SourceRef<'_>, SyntaxNode, Uses)> = files
             .iter()
             .map(|file| {
-                let root = super::parse(file.text);
+                let parse = super::parse_any_edition(file.text);
+                let root = parse.syntax_node();
+                project.parses.extend([(file.path.to_owned(), parse)]);
                 let uses = Uses::new(&root);
                 (file, root, uses)
             })
             .collect();
-        let mut project = Self::default();
         for (file, root, _) in &parsed {
+            project
+                .test_modules
+                .extend(test_module_bases(file.path, root));
+        }
+        for (file, root, _) in &parsed {
+            let test_file = project.is_test_file(file.path);
             let facts = project
                 .crates
                 .entry(file.location.krate.clone())
                 .or_default();
-            collect_items(facts, file, root);
+            collect_items(facts, file, root, test_file);
         }
         for (file, root, uses) in &parsed {
             if let Some(facts) = project.crates.get_mut(&file.location.krate) {
@@ -493,16 +610,89 @@ impl Project {
             facts.close_over_calls();
             facts.close_over_helpers();
         }
+        project.record_reach(&parsed);
         project
     }
 
-    /// The facts of the crate a file belongs to, plus where in it the file sits.
-    pub fn file(&self, location: &Location) -> FileFacts<'_> {
-        FileFacts {
-            facts: self.crates.get(&location.krate),
-            origin: FileOrigin::new(location),
+    /// Groups every async call site of the crate by the blocking leaf its chain ends in.
+    fn record_reach(&mut self, parsed: &[(&SourceRef<'_>, SyntaxNode, Uses)]) {
+        let mut reached = Vec::new();
+        for (file, root, uses) in parsed {
+            let located = self.file(file);
+            let Some(facts) = located.facts else {
+                continue;
+            };
+            for call in blocking::async_calls(root, uses, &located, file.path) {
+                if let Some((_, leaf)) = facts.blocking_chain_of(&call.keys) {
+                    let site = (file.path.to_owned(), call.offset);
+                    reached.push((file.location.krate.clone(), leaf, site, call.func));
+                }
+            }
+        }
+        for (krate, leaf, site, func) in reached {
+            if let Some(facts) = self.crates.get_mut(&krate) {
+                facts.reach.entry(leaf).or_default().extend([(site, func)]);
+            }
         }
     }
+
+    /// Whether the whole file is test code: under a `tests/` directory, or the file of a
+    /// `mod x;` that carries a test attribute in its parent.
+    pub fn is_test_file(&self, path: &str) -> bool {
+        let declared = |base: &str| self.test_modules.contains(base);
+        super::is_test_path(path)
+            || path.strip_suffix(".rs").is_some_and(declared)
+            || path
+                .match_indices('/')
+                .any(|(slash, _)| path.get(..slash).is_some_and(declared))
+    }
+
+    /// The parse made when the project was built, if `path` was part of it.
+    pub fn parse_of(&self, path: &str) -> Option<&Parse<ast::SourceFile>> {
+        self.parses.get(path)
+    }
+
+    /// The facts of the crate a file belongs to, plus where in it the file sits.
+    pub fn file(&self, source: &SourceRef<'_>) -> FileFacts<'_> {
+        FileFacts {
+            facts: self.crates.get(&source.location.krate),
+            origin: FileOrigin::new(source.location),
+            is_test_file: self.is_test_file(source.path),
+        }
+    }
+}
+
+/// The path (without `.rs`) of each file a body-less `#[cfg(test)] mod name;` of this file
+/// declares, with `<module dir>/name` as `src/a/name` for `src/a.rs` and `src/a/mod.rs`.
+/// shortcut: `lib.rs` and `main.rs` count as the module dir's root wherever they are.
+fn test_module_bases(path: &str, root: &SyntaxNode) -> Vec<String> {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let module_dir = match file {
+        "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
+        other => {
+            let stem = other.strip_suffix(".rs").unwrap_or(other);
+            if dir.is_empty() {
+                stem.to_owned()
+            } else {
+                format!("{dir}/{stem}")
+            }
+        }
+    };
+    root.children()
+        .filter_map(ast::Module::cast)
+        .filter(|module| module.item_list().is_none())
+        .filter(|module| {
+            super::attrs::attrs_of(module.syntax()).any(|attr| super::attrs::is_test_attr(&attr))
+        })
+        .filter_map(|module| Some(module.name()?.text().to_owned()))
+        .map(|name| {
+            if module_dir.is_empty() {
+                name
+            } else {
+                format!("{module_dir}/{name}")
+            }
+        })
+        .collect()
 }
 
 /// `ui/lists.rs` inside `src/` is `crate::ui::lists`; `main.rs`/`lib.rs` at the top and `mod.rs`
@@ -532,7 +722,7 @@ fn names_of<N: ast::HasName>(items: impl Iterator<Item = N>) -> impl Iterator<It
         .map(|name| name.text().to_owned())
 }
 
-fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
+fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode, test_file: bool) {
     facts
         .modules
         .extend(FileOrigin::new(file.location).module.into_iter().skip(1));
@@ -546,12 +736,41 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .types
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
-    record_visibility(facts, file, root);
-    super::dupes::record(facts, file.path, file.text, root);
+    record_visibility(facts, file, root, test_file);
+    if !test_file {
+        super::dupes::record(facts, file.path, file.text, root);
+    }
     for function in root.descendants().filter_map(ast::Fn::cast) {
         record_signature(facts, &function);
         record_test_literals(facts, file, &function);
         record_failing_helper(facts, &function);
+        record_test_defined(facts, file, test_file, &function);
+    }
+}
+
+/// Module or file names that hold test support code.
+const TEST_SUPPORT: [&str; 5] = ["test_utils", "testing", "testchild", "test", "tests"];
+
+fn record_test_defined(
+    facts: &mut CrateFacts,
+    file: &SourceRef<'_>,
+    test_file: bool,
+    function: &ast::Fn,
+) {
+    let Some(name) = function.name() else { return };
+    let named_support = file
+        .path
+        .trim_end_matches(".rs")
+        .split('/')
+        .map(str::to_owned)
+        .chain(names_of(
+            function.syntax().ancestors().filter_map(ast::Module::cast),
+        ))
+        .any(|part| TEST_SUPPORT.contains(&part.as_str()));
+    if test_file || named_support || super::attrs::in_test(function.syntax()) {
+        facts
+            .test_defined
+            .extend([(enclosing_type(function.syntax()), name.text().to_owned())]);
     }
 }
 
@@ -603,10 +822,33 @@ fn record_constructions(facts: &mut CrateFacts, root: &SyntaxNode) {
         .filter_map(ast::RecordExpr::cast)
         .filter_map(|expr| expr.path());
     for path in expression_paths.chain(literal_paths) {
-        if let Some(name) = path.segment().and_then(|segment| segment.name_ref()) {
-            facts.constructed.extend([name.text().to_owned()]);
-        }
+        let Some(name) = path.segment().and_then(|segment| segment.name_ref()) else {
+            continue;
+        };
+        let key = match path.qualifier().and_then(|qualifier| qualifier.segment()) {
+            None => name.text().to_owned(),
+            Some(owner) => match owner.name_ref() {
+                Some(owner) if owner.text() == "Self" => {
+                    let Some(enum_name) = enclosing_impl_type(path.syntax()) else {
+                        continue;
+                    };
+                    format!("{enum_name}::{}", name.text())
+                }
+                Some(owner) => format!("{}::{}", owner.text(), name.text()),
+                None => continue,
+            },
+        };
+        facts.constructed.extend([key]);
     }
+}
+
+/// The last path segment of the type of the `impl` around `node`.
+fn enclosing_impl_type(node: &SyntaxNode) -> Option<String> {
+    let item = node.ancestors().find_map(ast::Impl::cast)?;
+    let ast::Type::PathType(ty) = item.self_ty()? else {
+        return None;
+    };
+    Some(ty.path()?.segment()?.name_ref()?.text().to_owned())
 }
 
 /// The fields that are read somewhere, as `x.name` or in a pattern.
@@ -634,8 +876,12 @@ fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
 }
 
 /// Which names production and test code mention, and which modules are `pub`.
-fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
-    let in_tests_dir = file.path.starts_with("tests/") || file.path.contains("/tests/");
+fn record_visibility(
+    facts: &mut CrateFacts,
+    file: &SourceRef<'_>,
+    root: &SyntaxNode,
+    in_tests_dir: bool,
+) {
     facts.has_lib |= file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs");
     for module in root.descendants().filter_map(ast::Module::cast) {
         let public = module
@@ -666,6 +912,7 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             .filter_map(ast::MacroRules::cast)
             .filter_map(|defined| Some(defined.name()?.text().to_owned())),
     );
+    record_failing_macros(facts, root);
     record_field_reads(facts, root);
     record_constructions(facts, root);
     for name in root.descendants().filter_map(ast::NameRef::cast) {
@@ -674,6 +921,26 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             facts.test_refs.extend([mentioned]);
         } else {
             facts.prod_refs.extend([mentioned]);
+        }
+    }
+}
+
+/// Marks each `macro_rules!` with an arm that writes something able to fail a test.
+fn record_failing_macros(facts: &mut CrateFacts, root: &SyntaxNode) {
+    for definition in root.descendants().filter_map(ast::MacroRules::cast) {
+        let Some(name) = definition.name() else {
+            continue;
+        };
+        let fails = super::macros::macro_arms(&definition).iter().any(|arm| {
+            arm.root
+                .descendants()
+                .filter_map(ast::Fn::cast)
+                .find(|function| function.name().is_some_and(|n| n.text() == "_macro_arm"))
+                .and_then(|function| function.body())
+                .is_some_and(|body| super::test_rules::has_failure_point(&body))
+        });
+        if fails {
+            facts.failing_macros.extend([name.text().to_owned()]);
         }
     }
 }
@@ -806,6 +1073,56 @@ fn record_values(facts: &mut CrateFacts, root: &SyntaxNode) {
     }
 }
 
+/// Notes whether a function or method of this name and arity returns a `Result`, both for
+/// "some definition does" and "every definition does".
+fn record_returns(
+    facts: &mut CrateFacts,
+    (name, arity): (&str, usize),
+    is_method: bool,
+    returns_result: bool,
+) {
+    let (some, every) = if is_method {
+        (&mut facts.method_returns, &mut facts.every_method_returns)
+    } else {
+        (
+            &mut facts.function_returns,
+            &mut facts.every_function_returns,
+        )
+    };
+    *some.entry((name.to_owned(), arity)).or_default() |= returns_result;
+    *every.entry((name.to_owned(), arity)).or_insert(true) &= returns_result;
+}
+fn returns_param_in_err(function: &ast::Fn) -> bool {
+    let Some(ast::Type::PathType(returned)) = function.ret_type().and_then(|written| written.ty())
+    else {
+        return false;
+    };
+    let Some(segment) = returned.path().and_then(|path| path.segment()) else {
+        return false;
+    };
+    if segment
+        .name_ref()
+        .is_none_or(|name| name.text() != "Result")
+    {
+        return false;
+    }
+    let Some(error) = segment
+        .generic_arg_list()
+        .and_then(|args| args.generic_args().nth(1))
+    else {
+        return false;
+    };
+    let error = error.syntax().text().to_string();
+    error == "Self"
+        || function.param_list().is_some_and(|list| {
+            list.params().any(|param| {
+                param
+                    .ty()
+                    .is_some_and(|ty| ty.syntax().text() == error.as_str())
+            })
+        })
+}
+
 /// What callers can see of a function: its name, arity, bool parameters and whether it returns
 /// a `Result`.
 fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
@@ -828,12 +1145,11 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
                 .filter_map(ast::NameRef::cast)
                 .any(|segment| segment.text() == "Result")
         });
-    let returns = if is_method {
-        &mut facts.method_returns
-    } else {
-        &mut facts.function_returns
-    };
-    *returns.entry((fn_name.clone(), arity)).or_default() |= returns_result;
+    record_returns(facts, (&fn_name, arity), is_method, returns_result);
+    *facts
+        .hands_back
+        .entry((fn_name.clone(), arity, is_method))
+        .or_insert(true) &= returns_param_in_err(function);
     if !is_method
         && let Some(owner) = enclosing_type(function.syntax())
         && let Some(wrapped) = function
@@ -850,13 +1166,22 @@ fn record_signature(facts: &mut CrateFacts, function: &ast::Fn) {
         body.syntax()
             .descendants()
             .filter_map(ast::NameRef::cast)
-            .any(|name| name.text() == "now")
+            .any(|name| name.text() == "now" && !only_compared(name.syntax()))
     });
     if reads_clock {
         *facts.clock_fns.entry(fn_name.clone()).or_default() += 1;
     }
     record_identity(facts, function, &fn_name);
     *facts.fn_names.entry(fn_name).or_default() += 1;
+}
+
+/// Whether a `now()` call is an operand of a comparison: it checks a stored deadline, so the
+/// value the function returns is not taken from the clock.
+fn only_compared(name: &SyntaxNode) -> bool {
+    name.ancestors()
+        .find_map(ast::CallExpr::cast)
+        .and_then(|call| call.syntax().parent().and_then(ast::BinExpr::cast))
+        .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
 }
 
 /// Words that say a function turns a value into another form of itself, so a `fn load(p: String)
@@ -1044,7 +1369,71 @@ fn record_function(
 
 #[cfg(test)]
 mod tests {
-    use super::Location;
+    use super::{Location, Project, SourceRef};
+
+    #[test]
+    fn every_definition_must_return_a_result() {
+        let location = Location::in_package("pkg", "src/lib.rs");
+        let text = "fn a() -> Result<(), E> { Ok(()) }\nfn a(x: u8) {}\nfn b() -> Result<(), E> { Ok(()) }\nmod m { fn b() -> Result<(), E> { Ok(()) } }\nstruct S;\nimpl S { fn go(&self) -> Result<(), E> { Ok(()) } }\nimpl T { fn go(&self) {} }\nimpl S { fn run(&self) -> Result<(), E> { Ok(()) } }\n";
+        let source = SourceRef {
+            path: "src/lib.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        let facts = project.file(&source).facts.expect("crate facts");
+        assert_eq!(
+            facts.every_function_returns_result("a", 0),
+            Some(true),
+            "one definition"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("a", 1),
+            Some(false),
+            "no Result"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("b", 0),
+            Some(true),
+            "both return one"
+        );
+        assert_eq!(
+            facts.every_function_returns_result("c", 0),
+            None,
+            "undefined"
+        );
+        assert_eq!(
+            facts.every_method_returns_result("go", 0),
+            Some(false),
+            "one does not"
+        );
+        assert_eq!(
+            facts.every_method_returns_result("run", 0),
+            Some(true),
+            "its only one does"
+        );
+    }
+
+    #[test]
+    fn macros_that_can_fail_a_test_are_known() {
+        let location = Location::in_package("pkg", "src/lib.rs");
+        let text = "macro_rules! fails { () => { assert!(false); }; }\n\
+                    macro_rules! quiet { () => { let _x = 1; }; }\n\
+                    macro_rules! mixed { (a) => { let _x = 1; }; (b) => { panic!(); }; }\n";
+        let source = SourceRef {
+            path: "src/lib.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        let facts = project.file(&source).facts.expect("crate facts");
+        assert!(facts.macro_can_fail("fails"), "an assertion arm");
+        assert!(facts.macro_can_fail("mixed"), "one failing arm is enough");
+        assert!(!facts.macro_can_fail("quiet"), "no failure point");
+        assert!(!facts.macro_can_fail("missing"), "not defined");
+    }
 
     fn module(rel: &str) -> Vec<String> {
         Location::in_package("pkg", rel).module
@@ -1083,15 +1472,58 @@ mod tests {
     }
 
     #[test]
-    fn tests_benches_and_build_scripts_are_crates_of_their_own() {
+    fn integration_tests_are_one_crate_and_benches_and_build_scripts_are_their_own() {
         let first = Location::in_package("pkg", "tests/a.rs");
         let second = Location::in_package("pkg", "tests/b.rs");
-        assert_ne!(first.krate, second.krate, "one crate per integration test");
+        assert_eq!(first.krate, second.krate, "one crate for tests/");
+        assert_eq!(first.module, ["crate"], "a root file");
+        assert_eq!(
+            module("tests/common/mod.rs"),
+            ["crate", "common"],
+            "a helper module"
+        );
         assert_ne!(
             first.krate,
             Location::in_package("pkg", "src/lib.rs").krate,
             "not the library"
         );
-        assert_eq!(first.module, ["crate"], "a root file");
+        assert_ne!(
+            Location::in_package("pkg", "benches/a.rs").krate,
+            Location::in_package("pkg", "benches/b.rs").krate,
+            "one crate per bench"
+        );
+        assert_ne!(
+            Location::in_package("pkg", "build.rs").krate,
+            Location::in_package("pkg", "examples/a.rs").krate,
+            "build script and example apart"
+        );
+    }
+
+    #[test]
+    fn a_test_only_module_declaration_makes_its_files_test_code() {
+        let location = Location::in_package("pkg", "src/parser.rs");
+        let text = "#[cfg(test)]\nmod tests;\nmod util;\n#[cfg(test)]\nmod inline { }\n";
+        let source = SourceRef {
+            path: "src/parser.rs",
+            text,
+            location: &location,
+            rust_version: None,
+        };
+        let project = Project::build(&[source]);
+        for test in [
+            "src/parser/tests.rs",
+            "src/parser/tests/mod.rs",
+            "src/parser/tests/deep/x.rs",
+        ] {
+            assert!(project.is_test_file(test), "{test}");
+        }
+        for production in [
+            "src/parser/util.rs",
+            "src/parser.rs",
+            "src/parser/tests_extra.rs",
+            "src/inline.rs",
+        ] {
+            assert!(!project.is_test_file(production), "{production}");
+        }
     }
 }

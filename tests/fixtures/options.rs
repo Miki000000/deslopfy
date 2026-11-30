@@ -13,7 +13,7 @@ struct Session {
     password: String, //~ secret-in-debug
 }
 
-fn load() -> Result<(), String> { //~ opaque-error-type
+pub fn load() -> Result<(), String> { //~ opaque-error-type
     Ok(())
 }
 

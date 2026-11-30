@@ -1,7 +1,7 @@
 //! The command line behind `cargo deslopfy`. Exit codes are the contract CI relies on: 0 clean,
 //! 1 findings, 2 a usage or configuration error, so a broken setup never reads as a clean run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -12,18 +12,21 @@ use crate::config::Config;
 use crate::diff::Changed;
 use crate::error::Error;
 use crate::lint::{self, Diag, LINT_ALLOW, Project, Rules, SourceRef};
+use crate::rules::RuleInfo;
 use crate::workspace::{self, File};
 
 const EXIT_FINDINGS: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
-const USAGE: &str = "usage: cargo deslopfy [lint] [--format text|json] [--changed-since <git rev>] | cargo deslopfy measure <rule> | cargo deslopfy rules | cargo deslopfy baseline";
+const USAGE: &str = "usage: cargo deslopfy [lint] [--format text|json|github] [--changed-since <git rev>] | cargo deslopfy measure <rule> | cargo deslopfy rules | cargo deslopfy baseline | cargo deslopfy --version";
 
-/// How `lint` prints its findings: one line each for people, or one JSON document for tools.
+/// How `lint` prints its findings: one line each for people, one JSON document for tools, or
+/// one workflow command each for GitHub pull-request annotations.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     Text,
     Json,
+    Github,
 }
 
 struct LintArgs {
@@ -38,6 +41,7 @@ enum Command {
     Rules,
     Baseline,
     Help,
+    Version,
 }
 
 type Outcome = Result<ExitCode, Error>;
@@ -60,12 +64,12 @@ pub fn run_with(extra: Vec<Box<dyn Check>>) -> ExitCode {
     }
 }
 
-/// How the binary was invoked, so a project's own `cargo-gamelint` works as `cargo gamelint`
+/// How the binary was invoked, so a project's own `cargo-mylint` works as `cargo mylint`
 /// and its messages name that command instead of `cargo deslopfy`.
 struct Program {
     /// The subcommand cargo passes as the first argument: the binary name without `cargo-`.
     subcommand: String,
-    /// What the user types: `cargo gamelint`, or the bare binary name when it is no cargo
+    /// What the user types: `cargo mylint`, or the bare binary name when it is no cargo
     /// subcommand.
     invoked: String,
 }
@@ -93,6 +97,16 @@ impl Program {
     fn named(&self, text: &str) -> String {
         text.replace("cargo deslopfy", &self.invoked)
     }
+
+    /// The crate version, under the name the binary goes by.
+    fn version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        if self.subcommand == "deslopfy" {
+            format!("deslopfy {version}")
+        } else {
+            format!("{} (deslopfy {version})", self.subcommand)
+        }
+    }
 }
 
 fn fail(program: &Program, error: &Error) -> ExitCode {
@@ -114,6 +128,7 @@ fn parse_args(args: &[String]) -> Result<Command, Error> {
         ["rules"] => Ok(Command::Rules),
         ["baseline"] => Ok(Command::Baseline),
         ["help" | "--help" | "-h"] => Ok(Command::Help),
+        ["--version" | "-V"] => Ok(Command::Version),
         ["lint", flags @ ..] | flags => lint_args(flags).map(Command::Lint),
     }
 }
@@ -128,6 +143,7 @@ fn lint_args(flags: &[&str]) -> Result<LintArgs, Error> {
         match (*flag, rest.next()) {
             ("--format", Some(&"text")) => parsed.format = Format::Text,
             ("--format", Some(&"json")) => parsed.format = Format::Json,
+            ("--format", Some(&"github")) => parsed.format = Format::Github,
             ("--changed-since", Some(rev)) => parsed.changed_since = Some((*rev).to_owned()),
             _ => return Err(Error::Setup(USAGE.to_owned())),
         }
@@ -135,15 +151,59 @@ fn lint_args(flags: &[&str]) -> Result<LintArgs, Error> {
     Ok(parsed)
 }
 
+/// Terminal output holds these; in a file that also fails to parse they say it is not source.
+const ESCAPE: char = '\u{1b}';
+
 fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome {
     // cargo hands the subcommand name to the binary as its first argument, so `cargo deslopfy
-    // rules` arrives as `deslopfy rules` and `cargo gamelint rules` as `gamelint rules`
+    // rules` arrives as `deslopfy rules` and `cargo mylint rules` as `mylint rules`
     let args = args
         .strip_prefix(std::slice::from_ref(&program.subcommand))
         .unwrap_or(args);
     let command = parse_args(args)?;
     let infos = Rules::collect(checks)?;
+    check_measure_rule(&command, &infos)?;
+    if matches!(command, Command::Help) {
+        writeln!(std::io::stdout(), "{}", program.named(USAGE))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(command, Command::Version) {
+        writeln!(std::io::stdout(), "{}", program.version())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut workspace = workspace::load(Path::new("."))?;
+    let mut config = Config::load(&workspace.root, &infos)?;
+    config.check_explanations(&infos)?;
     if let Command::Measure(rule) = &command
+        && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
+    {
+        // sizing a rule is how one decides to turn it on, so it must run while still off
+        config.enable(spec.name);
+    }
+    let rules = Rules::new(infos, &config);
+    if matches!(command, Command::Rules) {
+        return list_rules(&rules);
+    }
+    workspace.exclude(&config.exclude)?;
+    warn_unreadable(program, &workspace.unreadable)?;
+    let files = workspace.files;
+    let (found, broken, skipped) = diagnostics(&files, &config, &rules, checks)?;
+    warn_syntax_errors(program, &broken)?;
+    warn_not_rust(program, &skipped)?;
+    match command {
+        Command::Measure(rule) => measure(&files, &found, &rules, &rule),
+        Command::Baseline => write_baseline(program, &workspace.root, &found),
+        Command::Lint(lint_args) => {
+            let kept = baseline::apply(found, &baseline::load(&workspace.root)?);
+            let kept = narrow(&workspace.root, &lint_args, kept)?;
+            lint_report(program, &rules, lint_args.format, &kept, files.len())
+        }
+        Command::Rules | Command::Help | Command::Version => Ok(ExitCode::SUCCESS),
+    }
+}
+
+fn check_measure_rule(command: &Command, infos: &[RuleInfo]) -> Result<(), Error> {
+    if let Command::Measure(rule) = command
         && rule != LINT_ALLOW
         && !infos.iter().any(|spec| spec.name == rule)
     {
@@ -157,55 +217,62 @@ fn run(program: &Program, args: &[String], checks: &[Box<dyn Check>]) -> Outcome
             valid.join(", ")
         )));
     }
-    if matches!(command, Command::Help) {
-        writeln!(std::io::stdout(), "{}", program.named(USAGE))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let workspace = workspace::load(Path::new("."))?;
-    let mut config = Config::load(&workspace.root, &infos)?;
-    config.check_explanations(&infos)?;
-    if let Command::Measure(rule) = &command
-        && let Some(spec) = infos.iter().find(|spec| spec.name == rule)
-    {
-        // sizing a rule is how one decides to turn it on, so it must run while still off
-        config.enable(spec.name);
-    }
-    let rules = Rules::new(infos, &config);
-    if matches!(command, Command::Rules) {
-        return list_rules(&rules);
-    }
-    let files = workspace::exclude(workspace.files, &config.exclude)?;
-    let (found, broken) = diagnostics(&files, &config, &rules, checks)?;
-    warn_syntax_errors(&broken)?;
-    match command {
-        Command::Measure(rule) => measure(&files, &found, &rules, &rule),
-        Command::Baseline => write_baseline(&workspace.root, &found),
-        Command::Lint(lint_args) => {
-            let kept = baseline::apply(found, &baseline::load(&workspace.root)?);
-            lint_report(program, &workspace.root, &lint_args, kept, files.len())
-        }
-        Command::Rules | Command::Help => Ok(ExitCode::SUCCESS),
-    }
+    Ok(())
 }
 
 /// A file the parser could not read whole is still linted, so say which, or its missing
 /// findings would pass for a clean file.
-fn warn_syntax_errors(broken: &[SyntaxError]) -> Result<(), Error> {
+fn warn_syntax_errors(program: &Program, broken: &[SyntaxError]) -> Result<(), Error> {
     let mut err = std::io::stderr().lock();
     for (path, line, error) in broken {
         writeln!(
             err,
-            "deslopfy: warning: {path}:{line}: syntax error ({error}); the file is linted as far as it parses, so findings after it may be missing"
+            "{}: warning: {path}:{line}: syntax error ({error}); the file is linted as far as it parses, so findings after it may be missing",
+            program.subcommand
         )?;
     }
     Ok(())
 }
 
-/// Every finding by path, and the files that did not parse whole.
-type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>);
+/// A file full of terminal escapes or broken on its first line is not Rust, so it yields no
+/// findings; say so, or it would pass for a clean file.
+fn warn_not_rust(program: &Program, skipped: &[String]) -> Result<(), Error> {
+    let mut err = std::io::stderr().lock();
+    for path in skipped {
+        writeln!(
+            err,
+            "{}: warning: {path}: skipped because it is not Rust source",
+            program.subcommand
+        )?;
+    }
+    Ok(())
+}
+
+/// A file that is not UTF-8 cannot be parsed, so say which is skipped, or its missing findings
+/// would pass for a clean file.
+fn warn_unreadable(program: &Program, unreadable: &[String]) -> Result<(), Error> {
+    let mut err = std::io::stderr().lock();
+    for path in unreadable {
+        writeln!(
+            err,
+            "{}: warning: {path}: not valid UTF-8, so the file is skipped and its findings are missing; convert it to UTF-8 or list it in paths.exclude",
+            program.subcommand
+        )?;
+    }
+    Ok(())
+}
+
+/// Every finding by path, the files that did not parse whole, and the files skipped as not Rust.
+type Linted = (Vec<(String, Diag)>, Vec<SyntaxError>, Vec<String>);
 
 /// Path, line and message of the first syntax error of a file.
 type SyntaxError = (String, usize, String);
+
+/// Not Rust when it fails to parse from its first line, or fails anywhere and holds an escape
+/// code; a file that parses whole is Rust even with an escape code in a literal.
+fn not_rust(text: &str, first_error: Option<&(usize, String)>) -> bool {
+    first_error.is_some_and(|(line, _)| *line == 1 || text.contains(ESCAPE))
+}
 
 fn diagnostics(
     files: &[File],
@@ -219,11 +286,18 @@ fn diagnostics(
             path: &file.path,
             text: &file.text,
             location: &file.location,
+            rust_version: file.rust_version.as_deref(),
         })
         .collect();
     let project = Project::build(&refs);
     let lint_one = |source: &SourceRef<'_>| {
         let file = SourceFile::new(source, &project, &config.options);
+        let first_error = project
+            .parse_of(source.path)
+            .and_then(|parsed| lint::first_syntax_error(parsed, source.text));
+        if not_rust(source.text, first_error.as_ref()) {
+            return (Ok(Vec::new()), None, Some(source.path.to_owned()));
+        }
         let found: Result<Vec<(String, Diag)>, Error> =
             lint::lint_file(&file, checks, rules).map(|diags| {
                 diags
@@ -231,9 +305,8 @@ fn diagnostics(
                     .map(|diag| (source.path.to_owned(), diag))
                     .collect()
             });
-        let broken = lint::first_syntax_error(source.text)
-            .map(|(line, error)| (source.path.to_owned(), line, error));
-        (found, broken)
+        let broken = first_error.map(|(line, error)| (source.path.to_owned(), line, error));
+        (found, broken, None)
     };
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let chunk = refs.len().div_ceil(workers).max(1);
@@ -244,54 +317,69 @@ fn diagnostics(
             .collect();
         let mut found = Vec::new();
         let mut broken = Vec::new();
+        let mut skipped = Vec::new();
         for handle in handles {
             // re-raised because a panic outside a check is the engine's, and it must not pass
             // for a file that found nothing
             let part = handle
                 .join()
                 .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked));
-            for (file_found, file_broken) in part {
+            for (file_found, file_broken, file_skipped) in part {
                 found.extend(file_found?);
                 broken.extend(file_broken);
+                skipped.extend(file_skipped);
             }
         }
-        Ok((found, broken))
+        Ok((found, broken, skipped))
     })
 }
 
-/// Prints what is left after the baseline, narrowed to changed lines by `--changed-since`.
-fn lint_report(
-    program: &Program,
+/// Narrows the findings to changed lines when `--changed-since` asks for it.
+fn narrow(
     root: &Path,
     lint_args: &LintArgs,
     kept: baseline::Outcome,
+) -> Result<baseline::Outcome, Error> {
+    let Some(rev) = &lint_args.changed_since else {
+        return Ok(kept);
+    };
+    let changed = Changed::since(root, rev)?;
+    Ok(baseline::Outcome {
+        reported: kept
+            .reported
+            .into_iter()
+            .filter(|(path, diag)| changed.contains(path, diag.line))
+            .collect(),
+        ..kept
+    })
+}
+
+/// Prints what is left after the baseline and `--changed-since`.
+fn lint_report(
+    program: &Program,
+    rules: &Rules<'_>,
+    format: Format,
+    kept: &baseline::Outcome,
     file_count: usize,
 ) -> Outcome {
-    let reported = match &lint_args.changed_since {
-        Some(rev) => {
-            let changed = Changed::since(root, rev)?;
-            kept.reported
-                .into_iter()
-                .filter(|(path, diag)| changed.contains(path, diag.line))
-                .collect()
-        }
-        None => kept.reported,
-    };
     let report = Report {
         program,
-        found: &reported,
+        found: &kept.reported,
         shrunk: &kept.shrunk,
         file_count,
+        rules,
     };
-    match lint_args.format {
+    match format {
         Format::Text => report.text(),
         Format::Json => report.json(),
+        Format::Github => report.github(),
     }
 }
 
 /// What `lint` found, after the baseline and `--changed-since`.
 struct Report<'a> {
     program: &'a Program,
+    rules: &'a Rules<'a>,
     found: &'a [(String, Diag)],
     shrunk: &'a [(String, String, usize, usize)],
     file_count: usize,
@@ -304,6 +392,10 @@ struct JsonFinding<'a> {
     column: usize,
     rule: &'a str,
     message: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    why: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    fix: &'a str,
 }
 
 #[derive(serde::Serialize)]
@@ -346,12 +438,7 @@ impl Report<'_> {
                 self.program.invoked
             )?;
         }
-        writeln!(
-            out,
-            "deslopfy: {} violation(s) in {} file(s)",
-            self.found.len() + self.shrunk.len(),
-            self.file_count
-        )?;
+        writeln!(out, "{}", self.summary())?;
         Ok(self.exit_code())
     }
 
@@ -361,12 +448,17 @@ impl Report<'_> {
             findings: self
                 .found
                 .iter()
-                .map(|(path, diag)| JsonFinding {
-                    path,
-                    line: diag.line,
-                    column: diag.column,
-                    rule: diag.rule,
-                    message: &diag.msg,
+                .map(|(path, diag)| {
+                    let entry = self.rules.find(diag.rule);
+                    JsonFinding {
+                        path,
+                        line: diag.line,
+                        column: diag.column,
+                        rule: diag.rule,
+                        message: &diag.msg,
+                        why: entry.map_or("", |entry| entry.why),
+                        fix: entry.map_or("", |entry| entry.fix),
+                    }
                 })
                 .collect(),
             stale_baseline: self
@@ -382,19 +474,85 @@ impl Report<'_> {
             files: self.file_count,
         };
         let mut out = std::io::stdout().lock();
-        serde_json::to_writer_pretty(&mut out, &document).map_err(Error::Json)?;
+        serde_json::to_writer_pretty(&mut out, &document).map_err(std::io::Error::from)?;
         writeln!(out)?;
         Ok(self.exit_code())
     }
+
+    /// One workflow command per finding, which GitHub shows as an annotation on the pull request.
+    fn github(&self) -> Outcome {
+        let mut out = std::io::stdout().lock();
+        for (path, diag) in self.found {
+            writeln!(
+                out,
+                "::error file={},line={},col={},title={}::{}",
+                escape(path, Escaped::Property),
+                diag.line,
+                diag.column,
+                escape(diag.rule, Escaped::Property),
+                escape(&diag.msg, Escaped::Message)
+            )?;
+        }
+        for (path, rule, was, now) in self.shrunk {
+            let message = format!(
+                "fell from {was} to {now} finding(s), so the baseline is stale and would let it grow back; run `{} baseline` to shrink it",
+                self.program.invoked
+            );
+            writeln!(
+                out,
+                "::error file={},title={}::{}",
+                escape(path, Escaped::Property),
+                escape(rule, Escaped::Property),
+                escape(&message, Escaped::Message)
+            )?;
+        }
+        writeln!(out, "{}", self.summary())?;
+        Ok(self.exit_code())
+    }
+
+    fn summary(&self) -> String {
+        let with_findings: BTreeSet<&str> =
+            self.found.iter().map(|(path, _)| path.as_str()).collect();
+        format!(
+            "{}: {} violation(s) in {} of {} file(s)",
+            self.program.subcommand,
+            self.found.len() + self.shrunk.len(),
+            with_findings.len(),
+            self.file_count
+        )
+    }
 }
 
-fn write_baseline(root: &Path, found: &[(String, Diag)]) -> Outcome {
+/// Where escaped text lands in a workflow command; a property also ends at `:` and `,`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escaped {
+    Message,
+    Property,
+}
+
+fn escape(text: &str, place: Escaped) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ':' if place == Escaped::Property => out.push_str("%3A"),
+            ',' if place == Escaped::Property => out.push_str("%2C"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn write_baseline(program: &Program, root: &Path, found: &[(String, Diag)]) -> Outcome {
     let counts = baseline::count(found);
     baseline::write(root, &counts)?;
     let total: usize = counts.values().flat_map(BTreeMap::values).sum();
     writeln!(
         std::io::stdout(),
-        "deslopfy: wrote {} with {total} finding(s) in {} file(s)",
+        "{}: wrote {} with {total} finding(s) in {} file(s)",
+        program.subcommand,
         baseline::FILE_NAME,
         counts.len()
     )?;

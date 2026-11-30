@@ -22,9 +22,10 @@ enum Lines {
 }
 
 impl Changed {
-    /// Reads `git diff <rev>` (the working tree, staged or not, against `rev`) and the untracked
-    /// files of the workspace at `root`. Every option the parse depends on is passed, so the
-    /// user's git config (`diff.noprefix`, `diff.mnemonicPrefix`, `core.quotePath`) cannot
+    /// Reads `git diff --merge-base <rev>` (the working tree, staged or not, against the point
+    /// where the current branch left `rev`, so what `rev` gained since is not "changed") and the
+    /// untracked files of the workspace at `root`. Every option the parse depends on is passed,
+    /// so the user's git config (`diff.noprefix`, `diff.mnemonicPrefix`, `core.quotePath`) cannot
     /// make a changed file look unchanged.
     pub fn since(root: &Path, rev: &str) -> Result<Self, Error> {
         let diff = git(
@@ -32,6 +33,7 @@ impl Changed {
             &[
                 "diff",
                 "--relative",
+                "--merge-base",
                 "--unified=0",
                 "--no-color",
                 "--no-ext-diff",

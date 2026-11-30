@@ -16,6 +16,17 @@ const TIMERS: [&str; 4] = ["sleep", "sleep_until", "timeout", "timeout_at"];
 /// Timers that wait for an absolute instant: made again with the same deadline they still fire
 /// on time, so only a deadline computed afresh each pass (`Instant::now() + d`) resets them.
 const DEADLINE_TIMERS: [&str; 2] = ["sleep_until", "timeout_at"];
+/// Calls that wake a wait early rather than deliver a stream of items: restarting the timer
+/// when one arrives is the wanted behavior.
+const NOTIFICATIONS: [&str; 5] = [
+    "notified",
+    "changed",
+    "cancelled",
+    "interrupt",
+    "backed_off",
+];
+const FALLBACKS: [&str; 3] = ["unwrap_or_else", "unwrap_or", "map_or"];
+const REQUEST_SUFFIX: &str = "_requested";
 const NOT_CANCEL_SAFE: [&str; 7] = [
     "read_exact",
     "read_to_end",
@@ -40,16 +51,26 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: Optio
             continue;
         };
         let handlers = arm_handlers(&expansion);
-        for (index, future) in arm_futures(&expansion).iter().enumerate() {
-            let others_leave = handlers.len() > 1
-                && handlers
-                    .iter()
-                    .enumerate()
-                    .all(|(other, handler)| other == index || leaves(handler));
+        let futures = arm_futures(&expansion);
+        for (index, future) in futures.iter().enumerate() {
+            let others = |quiet: fn(&ast::Expr, &ast::BlockExpr) -> bool| {
+                handlers.len() > 1
+                    && futures
+                        .iter()
+                        .zip(&handlers)
+                        .enumerate()
+                        .all(|(other, (fut, handler))| other == index || quiet(fut, handler))
+            };
+            let others_leave = others(|_, handler| leaves(handler));
+            let others_notify = others(|fut, _| is_notification(fut));
             for node in future.syntax().descendants() {
-                if let Some((offset, rule, msg)) =
-                    recreated(&node, uses, facts, &expansion, others_leave)
-                {
+                if let Some((offset, rule, msg)) = recreated(
+                    &node,
+                    uses,
+                    facts,
+                    &expansion,
+                    (others_leave, others_notify),
+                ) {
                     cx.at(expansion.map(offset), rule, msg);
                 }
             }
@@ -97,6 +118,32 @@ fn arm_futures(expansion: &Expansion) -> Vec<ast::Expr> {
         .collect()
 }
 
+/// Whether an arm's future is a call whose last name marks a notification or signal.
+fn is_notification(future: &ast::Expr) -> bool {
+    let Some(call) = future.syntax().descendants().find(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR
+        )
+    }) else {
+        return false;
+    };
+    if let Some(method) = ast::MethodCallExpr::cast(call.clone()) {
+        return method
+            .name_ref()
+            .is_some_and(|name| is_notification_name(name.text()));
+    }
+    ast::CallExpr::cast(call)
+        .and_then(|call| call.expr())
+        .and_then(|callee| ast::PathExpr::cast(callee.syntax().clone()))
+        .and_then(|callee| callee.path()?.segment()?.name_ref())
+        .is_some_and(|name| is_notification_name(name.text()))
+}
+
+fn is_notification_name(name: &str) -> bool {
+    NOTIFICATIONS.contains(&name) || name.ends_with(REQUEST_SUFFIX)
+}
+
 /// Whether a deadline is taken from the clock on each pass: it calls `now()` or a crate
 /// function that reads the clock, or is a name bound inside the loop around the `select!` to a
 /// value that does.
@@ -108,6 +155,7 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&Crat
                 name.syntax()
                     .parent()
                     .is_some_and(|parent| parent.kind() != SyntaxKind::FIELD_EXPR)
+                    && !in_fallback(name.syntax())
             })
             .any(|name| {
                 name.text() == "now" || facts.is_some_and(|known| known.reads_clock(name.text()))
@@ -138,15 +186,34 @@ fn deadline_moves(deadline: &ast::Expr, anchor: &SyntaxNode, facts: Option<&Crat
     })
 }
 
+/// Whether a node sits in the default of `unwrap_or_else`, `unwrap_or` or `map_or`: a clock
+/// read there only stands in for a missing stored deadline.
+fn in_fallback(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|args| {
+        let Some(list) = ast::ArgList::cast(args) else {
+            return false;
+        };
+        let Some(call) = list.syntax().parent().and_then(ast::MethodCallExpr::cast) else {
+            return false;
+        };
+        let default = list.args().next();
+        call.name_ref()
+            .is_some_and(|name| FALLBACKS.contains(&name.text()))
+            && default
+                .is_some_and(|arg| arg.syntax().text_range().contains_range(node.text_range()))
+    })
+}
+
 /// Offset in the expansion, rule and message for a call that starts over on every pass. A read
 /// or write is let through when every other arm leaves the loop, since the data lost to a
-/// cancellation then dies with the loop anyway.
+/// cancellation then dies with the loop anyway; a timer too, and also when every other arm is a
+/// notification (`others_notify`), since waking early is the point.
 fn recreated(
     node: &SyntaxNode,
     uses: &Uses,
     facts: Option<&CrateFacts>,
     expansion: &Expansion,
-    others_leave: bool,
+    (others_leave, others_notify): (bool, bool),
 ) -> Option<(usize, &'static str, String)> {
     if let Some(call) = ast::CallExpr::cast(node.clone())
         && let Some(ast::Expr::PathExpr(callee)) = call.expr()
@@ -161,7 +228,12 @@ fn recreated(
                 .arg_list()
                 .and_then(|args| args.args().next())
                 .is_some_and(|deadline| deadline_moves(&deadline, &expansion.anchor, facts));
-        if TIMERS.contains(&name.as_str()) && (tokio_timer || full.len() == 1) && !fixed_deadline {
+        if TIMERS.contains(&name.as_str())
+            && (tokio_timer || full.len() == 1)
+            && !fixed_deadline
+            && !others_leave
+            && !others_notify
+        {
             return Some((
                 callee.syntax().text_range().start().into(),
                 TIMER_RULE,

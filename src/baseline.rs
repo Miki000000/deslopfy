@@ -39,7 +39,7 @@ pub fn count(found: &[(String, Diag)]) -> Counts {
 pub fn load(root: &Path) -> Result<Counts, Error> {
     let path = root.join(FILE_NAME);
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(Error::Config),
+        Ok(text) => toml::from_str(&text).map_err(Error::Baseline),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Counts::new()),
         Err(source) => Err(Error::at(&path)(source)),
     }

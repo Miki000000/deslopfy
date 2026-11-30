@@ -5,6 +5,12 @@ use ra_ap_syntax::{
 };
 
 use super::Findings;
+use crate::config::Options;
+
+/// Issue references that record a marker's work as tracked: `#123`, or a number after these paths.
+const ISSUE_PATHS: [&str; 2] = ["/issues/", "/pull/"];
+/// Notes that start a comment which is prose or notation, not code, though it parses as Rust.
+const NOTATION_LEADS: [&str; 2] = ["e.g.", "i.e."];
 
 const STOPWORDS: &[&str] = &[
     "the", "a", "an", "of", "for", "to", "this", "that", "returns", "return", "get", "gets", "set",
@@ -34,7 +40,18 @@ const OPERATOR_WORDS: [(&str, &str); 12] = [
 /// English, plus the unambiguous reason words of Portuguese and Spanish (`porque`, `pois`,
 /// `senão`), French (`parce`, `puisque`, `sinon`) and German (`weil`, `sonst`), the languages
 /// teams most often comment in; `extra-why-words` adds the rest.
-const WHY_WORDS: [&str; 13] = [
+const WHY_WORDS: [&str; 24] = [
+    "must",
+    "need",
+    "needs",
+    "needed",
+    "required",
+    "requires",
+    "guarantee",
+    "guarantees",
+    "invariant",
+    "ensure",
+    "ensures",
     "because",
     "since",
     "so",
@@ -52,6 +69,10 @@ const WHY_WORDS: [&str; 13] = [
 /// A comment that opens with one of these states its reason by convention (a safety argument,
 /// a known limit, a measured cost, an invariant), so it needs no `because`.
 const REASON_TAGS: [&str; 4] = ["SAFETY:", "shortcut:", "PERF:", "INVARIANT:"];
+/// `NOTE:` and `NOTE(who):` open a comment in any case; the note is the reason.
+const NOTE_TAG: &str = "note";
+/// Phrases of constraint or intent whose words alone are not reasons.
+const WHY_PHRASES: [&str; 5] = ["in case", "make sure", "to avoid", "in order to", "so that"];
 
 const WHY_MSG: &str = "comment says what the code does, not why, so it rots when the code changes; delete it, or keep only a reason, constraint or workaround the code cannot show";
 const REDUNDANT_COMMENT_MSG: &str = "comment restates the code next to it and will drift from it; delete it, or rename or extract a function so the code explains itself";
@@ -67,10 +88,48 @@ struct PlainComment {
     trailing: bool,
     /// Only own-line `//` comments join a group; a `/* */` comment is a group by itself.
     joins: bool,
+    /// The kind of the first token before the comment that is not whitespace.
+    prev: Option<SyntaxKind>,
+    /// The kind of the first token after the comment that is not whitespace.
+    next: Option<SyntaxKind>,
     text: String,
+    in_test: bool,
 }
 
-pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
+fn neighbour(
+    tok: &SyntaxToken,
+    step: fn(&SyntaxToken) -> Option<SyntaxToken>,
+) -> Option<SyntaxToken> {
+    std::iter::successors(step(tok), step).find(|other| other.kind() != SyntaxKind::WHITESPACE)
+}
+
+fn has_issue_number(text: &str) -> bool {
+    let digit_after = |needle: &str| {
+        text.match_indices(needle).any(|(at, _)| {
+            text.get(at + needle.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit())
+        })
+    };
+    digit_after("#") || ISSUE_PATHS.iter().any(|path| digit_after(path))
+}
+
+/// The `//` comment on the very next line, which a marker's link may sit on.
+fn comment_below(tok: &SyntaxToken) -> Option<SyntaxToken> {
+    let gap = tok
+        .next_token()
+        .filter(|ws| ws.kind() == SyntaxKind::WHITESPACE && ws.text().matches('\n').count() == 1)?;
+    gap.next_token()
+        .filter(|next| next.kind() == SyntaxKind::COMMENT && next.text().starts_with("//"))
+}
+
+fn tracked_marker(tok: &SyntaxToken) -> bool {
+    has_issue_number(tok.text())
+        || (tok.text().starts_with("//")
+            && comment_below(tok).is_some_and(|next| has_issue_number(next.text())))
+}
+
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, options: &Options) {
     step_comments(cx, root);
     hedge_comments(cx, root);
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
@@ -83,9 +142,11 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
         let raw = tok.text();
         let offset: usize = tok.text_range().start().into();
         let line = cx.line_of(offset);
+        let in_test = tok.parent().is_some_and(|parent| cx.in_test(&parent));
         if let Some(marker) = raw
             .split(|ch: char| !ch.is_alphanumeric())
             .find(|word| MARKERS.contains(word))
+            .filter(|_| !tracked_marker(&tok))
         {
             cx.diag(line, "todo-marker", format!("`{marker}` marks deferred work in a comment, which gets forgotten; finish it now or delete the comment"));
         }
@@ -106,7 +167,10 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
                 end: line,
                 trailing,
                 joins: true,
+                prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
+                next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text,
+                in_test,
             });
         } else if raw.starts_with("/*") {
             let trailing = cx
@@ -119,14 +183,17 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_wh
                 end: line + raw.matches('\n').count(),
                 trailing,
                 joins: false,
+                prev: neighbour(&tok, SyntaxToken::prev_token).map(|other| other.kind()),
+                next: neighbour(&tok, SyntaxToken::next_token).map(|other| other.kind()),
                 text: block_text(raw),
+                in_test,
             });
         }
     }
     for ((_, inner), (parent, lines)) in docs {
         check_doc(cx, inner, &parent, &lines, file_stem);
     }
-    plain_groups(cx, plain, extra_why);
+    plain_groups(cx, plain, options);
 }
 
 /// The prose of a `/* */` comment: delimiters and the leading `*` of each line removed.
@@ -271,10 +338,33 @@ fn all_covered(prose: &str, known: &HashSet<String>) -> bool {
         && prose_words(prose).iter().all(|word| known.contains(word))
 }
 
+/// `/* wanter = */ false` and `/*name:*/ true` name an argument, which is what `bool-literal-arg`
+/// asks for.
+fn is_argument_name(comment: &PlainComment) -> bool {
+    let name = comment.text.trim();
+    let Some(name) = name.strip_suffix('=').or_else(|| name.strip_suffix(':')) else {
+        return false;
+    };
+    let name = name.trim();
+    !comment.joins && !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
 fn states_why(prose: &str, extra_why: &[String]) -> bool {
     words(prose).iter().any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
-    }) || prose.to_lowercase().contains("in case")
+    }) || {
+        let spaced = words(prose).join(" ");
+        WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
+    } || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
+        || is_note(prose)
+}
+
+fn is_note(prose: &str) -> bool {
+    let (Some(head), Some(rest)) = (prose.get(..NOTE_TAG.len()), prose.get(NOTE_TAG.len()..))
+    else {
+        return false;
+    };
+    head.eq_ignore_ascii_case(NOTE_TAG) && rest.starts_with([':', '('])
 }
 
 fn header_idents(node: &SyntaxNode) -> HashSet<String> {
@@ -307,7 +397,7 @@ const fn skipped_in_header(kind: SyntaxKind) -> bool {
     )
 }
 
-fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, extra_why: &[String]) {
+fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, options: &Options) {
     let mut groups: Vec<Vec<PlainComment>> = Vec::new();
     for comment in plain {
         match groups.last_mut() {
@@ -324,11 +414,22 @@ fn plain_groups(cx: &mut Findings<'_>, plain: Vec<PlainComment>, extra_why: &[St
         }
     }
     for group in groups {
-        check_group(cx, &group, extra_why);
+        check_group(cx, &group, options);
     }
 }
 
-fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[String]) {
+fn code_beside(cx: &Findings<'_>, head: &PlainComment, tail: &PlainComment) -> String {
+    if head.trailing {
+        let line = cx.line_text(head.line);
+        line.split_once("//")
+            .map_or(line, |(code, _)| code)
+            .to_owned()
+    } else {
+        cx.line_text(tail.end + 1).to_owned()
+    }
+}
+
+fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], options: &Options) {
     let (Some(head), Some(tail)) = (group.first(), group.last()) else {
         return;
     };
@@ -345,14 +446,12 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
         );
         return;
     }
-    let code = if head.trailing {
-        let line = cx.line_text(head.line);
-        line.split_once("//")
-            .map_or(line, |(code, _)| code)
-            .to_owned()
-    } else {
-        cx.line_text(tail.end + 1).to_owned()
-    };
+    if is_argument_name(head)
+        || (head.prev == Some(SyntaxKind::L_CURLY) && tail.next == Some(SyntaxKind::R_CURLY))
+    {
+        return;
+    }
+    let code = code_beside(cx, head, tail);
     let has_code = !code.trim().is_empty() && !code.trim_start().starts_with("//");
     let known: HashSet<String> = stems(
         &OPERATOR_WORDS
@@ -361,21 +460,38 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     )
     .into_iter()
     .collect();
-    if has_code && all_covered(&body, &known) {
-        cx.diag(
-            head.line,
-            "redundant-comment",
-            format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
-        );
-    } else if !states_why(&body, extra_why) && !REASON_TAGS.iter().any(|tag| body.starts_with(tag))
-    {
+    if has_code && !prose_words(&body).is_empty() && all_covered(&body, &known) {
+        let skipped = head.in_test && options.redundant_comment_skip_tests;
+        if !skipped && is_restatement(&body) {
+            cx.diag(
+                head.line,
+                "redundant-comment",
+                format!("{REDUNDANT_COMMENT_MSG} (`{body}`)"),
+            );
+        }
+    } else if !is_section_title(&body) && !states_why(&body, &options.extra_why_words) {
         cx.diag(head.line, "comment-without-why", WHY_MSG.into());
     }
+}
+
+/// `// ===== Benchmarks =====`: a heading that divides the file, not a claim about code.
+fn is_section_title(body: &str) -> bool {
+    const DECORATION: &str = "=-*#~";
+    const MIN_RUN: usize = 3;
+    let body = body.trim();
+    let run = |chars: &mut dyn Iterator<Item = char>| {
+        let first = chars.next().filter(|ch| DECORATION.contains(*ch));
+        first.map_or(0, |first| 1 + chars.take_while(|ch| *ch == first).count())
+    };
+    run(&mut body.chars()) >= MIN_RUN && run(&mut body.chars().rev()) >= MIN_RUN
 }
 
 /// `// done;` parses as a statement, so bare words alone do not count as code.
 fn looks_like_code(body: &str) -> bool {
     let body = body.trim();
+    if NOTATION_LEADS.iter().any(|lead| body.starts_with(lead)) || is_complexity(body) {
+        return false;
+    }
     let parses = |src: &str| {
         let file = SourceFile::parse(src, Edition::Edition2024);
         file.errors().is_empty().then(|| file.syntax_node())
@@ -385,22 +501,48 @@ fn looks_like_code(body: &str) -> bool {
         return root.children().next().is_some();
     }
     // `.map(..)` alone does not parse, so a continued chain gets a receiver first.
-    let lead = if body.starts_with('.') { "_x\n" } else { "" };
     let accepted = if terminated {
         is_code_only
     } else {
         is_expression_code
     };
-    parses(&format!("fn _w() {{\n{lead}{body}\n}}"))
-        .and_then(|root| {
-            root.descendants()
-                .find(|node| node.kind() == SyntaxKind::STMT_LIST)
-        })
-        .is_some_and(|stmts| stmts.descendants().any(|node| accepted(node.kind())))
+    parses_as_statements(body, accepted)
+}
+
+/// A number alone is a label, and notation is not a sentence, so neither restates the code.
+fn is_restatement(body: &str) -> bool {
+    body.chars().any(char::is_alphabetic) && !is_notation(body)
+}
+
+/// Pseudo-code that [`looks_like_code`] spares because it could be prose (`r[p2] = p1`), yet
+/// is not a sentence either, so it restates nothing.
+fn is_notation(body: &str) -> bool {
+    let body = body.trim();
+    !looks_like_code(body) && parses_as_statements(body, is_code_only)
+}
+
+fn parses_as_statements(body: &str, accepted: fn(SyntaxKind) -> bool) -> bool {
+    let lead = if body.starts_with('.') { "_x\n" } else { "" };
+    let file = SourceFile::parse(
+        &format!("fn _w() {{\n{lead}{body}\n}}"),
+        Edition::Edition2024,
+    );
+    file.errors().is_empty()
+        && file
+            .syntax_node()
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::STMT_LIST)
+            .is_some_and(|stmts| stmts.descendants().any(|node| accepted(node.kind())))
+}
+
+/// `O(1)` and `O(n^2)` parse as a call to `O`.
+fn is_complexity(body: &str) -> bool {
+    body.starts_with("O(") && body.ends_with(')')
 }
 
 /// Without a final `;` or `}` only nodes that cannot be prose count, since `read/write` is a
-/// valid division but `foo(bar)` is not something anyone writes in a sentence.
+/// valid division but `foo(bar)` is not something anyone writes in a sentence; an index is
+/// pseudo-code (`r[p3] = r[p1] + r[p2]`) as often as code.
 const fn is_expression_code(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -410,7 +552,6 @@ const fn is_expression_code(kind: SyntaxKind) -> bool {
             | SyntaxKind::TRY_EXPR
             | SyntaxKind::AWAIT_EXPR
             | SyntaxKind::CLOSURE_EXPR
-            | SyntaxKind::INDEX_EXPR
     )
 }
 

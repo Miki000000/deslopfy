@@ -28,14 +28,35 @@ impl App {
         self.set_wrap(true);
         self.with_color(true);
         self.case_insensitive(true);
-        self.reverse(true); //~ bool-literal-arg
+        self.reverse(true); //~ bool-literal-arg: hides what it means
         self.move_cursor(1, true); //~ bool-literal-arg
         step(rows, false); //~ bool-literal-arg
         file.read(true);
         std::fs::OpenOptions::new().create(true);
         ratatui::step(rows, false);
         let flag = std::convert::identity(true);
+        mixed(1, false, true); //~ bool-literal-arg: hide what they mean
+        mixed(1, /* wanter = */ false, /*loud:*/ true);
+        flags.insert(1, true);
+        self.insert(1, true); //~ bool-literal-arg
+        let mut other = Vec::new();
+        other.insert(1, true);
+        self.insert(1, /* hit = */ true);
     }
+
+    fn insert(&mut self, key: u32, hit: bool) {}
+}
+
+struct Bag;
+
+impl Bag {
+    fn insert(&mut self, key: u32, hit: bool) {}
+}
+
+fn mixed(count: u32, wanter: bool, loud: bool) {}
+
+fn typed(bag: &mut Bag) {
+    bag.insert(1, true); //~ bool-literal-arg
 }
 
 fn step(rows: usize, down: bool) {}
@@ -112,4 +133,46 @@ const LIMIT: u32 = 80;
 
 fn thresholds(limit: u32) -> u32 {
     limit.min(LIMIT)
+}
+
+//@ file: src/magic_named.rs
+use gauge::Size;
+
+enum Kind {
+    Wide,
+    Narrow,
+}
+
+struct Oid(u32);
+
+fn reasons(base: u32) -> u32 {
+    let reasoned = base * 10; // many rows may be deleted at once
+    let bare = base * 11; //~ magic-number
+    reasoned + bare
+}
+
+fn table(kind: Kind, code: u32) -> Oid {
+    match kind {
+        Kind::Wide => Oid(1016),
+        Kind::Narrow => Oid(1017),
+    }
+}
+
+fn computed(kind: Kind, code: u32) -> u32 {
+    match kind {
+        Kind::Wide => 1016,
+        Kind::Narrow => code * 33, //~ magic-number
+    }
+}
+
+fn fallback(code: u32) -> u32 {
+    match code {
+        7 => 700, //~ magic-number
+        other => 701, //~ magic-number
+    }
+}
+
+fn percent() {
+    let whole = Size::Percentage(100);
+    let other = Size::Ratio(100, 3); //~ magic-number, magic-number
 }

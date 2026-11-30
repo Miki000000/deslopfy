@@ -1,5 +1,5 @@
 use ra_ap_syntax::ast::{self, AstNode as _};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::Findings;
 use super::attrs;
@@ -15,6 +15,15 @@ const NAMED_CONTEXTS: [SyntaxKind; 6] = [
     SyntaxKind::ATTR,
     SyntaxKind::CONST_ARG,
     SyntaxKind::ARRAY_TYPE,
+];
+
+/// Arm patterns that name the value they map to: a variant path or a literal.
+const NAMING_PATTERNS: [SyntaxKind; 5] = [
+    SyntaxKind::PATH_PAT,
+    SyntaxKind::TUPLE_STRUCT_PAT,
+    SyntaxKind::RECORD_PAT,
+    SyntaxKind::LITERAL_PAT,
+    SyntaxKind::OR_PAT,
 ];
 
 #[derive(Clone, Copy)]
@@ -109,7 +118,58 @@ fn exempt(node: &SyntaxNode, scan: Scan<'_>) -> bool {
                 .take_while(|element| element.text_range() != node.text_range())
                 .any(|element| element.kind() == SyntaxKind::SEMICOLON)
     });
-    named || repeat_len || in_test || named_by_callee(node, scan)
+    named
+        || repeat_len
+        || in_test
+        || named_by_callee(node, scan)
+        || percentage(node)
+        || has_line_comment(node)
+        || named_by_arm_pattern(node)
+}
+
+/// `Percentage(100)` is the whole, not a tunable number.
+fn percentage(node: &SyntaxNode) -> bool {
+    enclosing_call(node)
+        .and_then(|(name, _)| name)
+        .is_some_and(|name| name.to_ascii_lowercase().contains("percent"))
+}
+
+/// A trailing `//` comment on the literal's line is the reason for the number.
+fn has_line_comment(node: &SyntaxNode) -> bool {
+    let rest = std::iter::successors(
+        node.last_token().and_then(|last| last.next_token()),
+        SyntaxToken::next_token,
+    );
+    for token in rest {
+        if token.kind() == SyntaxKind::COMMENT {
+            return true;
+        }
+        if token.kind() == SyntaxKind::WHITESPACE && token.text().contains('\n') {
+            return false;
+        }
+    }
+    false
+}
+
+/// `Variant => Oid(1016)`: the arm's pattern names the number it maps to.
+fn named_by_arm_pattern(node: &SyntaxNode) -> bool {
+    let value = node
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::PREFIX_EXPR)
+        .unwrap_or_else(|| node.clone());
+    let sole_arg_call = value
+        .parent()
+        .filter(|args| args.kind() == SyntaxKind::ARG_LIST && args.children().count() == 1)
+        .and_then(|args| args.parent())
+        .filter(|call| call.kind() == SyntaxKind::CALL_EXPR);
+    let value = sole_arg_call.unwrap_or(value);
+    let Some(arm) = value.parent().and_then(ast::MatchArm::cast) else {
+        return false;
+    };
+    arm.expr().is_some_and(|expr| expr.syntax() == &value)
+        && arm
+            .pat()
+            .is_some_and(|pat| NAMING_PATTERNS.contains(&pat.syntax().kind()))
 }
 
 /// A callee the project listed (`Constraint`, `mode`) takes literals that read as a table or a

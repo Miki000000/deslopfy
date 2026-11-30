@@ -76,6 +76,10 @@ async fn spared() {
     let fut = rx.recv();
     fut.await;
     spawn_blocking(|| std::fs::read(p));
+    tokio::task::block_in_place(|| std::fs::read(p));
+    actix_web::web::block(move || std::fs::read(p)).await;
+    smol::unblock(|| std::fs::read(p)).await;
+    blocking::unblock(|| std::fs::read(p)).await;
     std::thread::Builder::new().spawn(move || std::fs::read(p));
     Command::new("x").spawn();
     tokio::time::sleep(d).await;
@@ -105,7 +109,49 @@ mod inner {
 
 async fn probes() {
     if p.is_dir() {} //~ blocking-fs-probe
-    p.metadata(); //~ blocking-fs-probe
+    path.metadata(); //~ blocking-fs-probe
+}
+
+async fn probes_of_values_that_are_not_paths(request: Request, meta: Metadata, kind: std::fs::FileType) {
+    request.metadata();
+    let headers = request.metadata();
+    meta.is_dir();
+    kind.is_file();
+    let info: Metadata = load();
+    info.is_symlink();
+}
+
+async fn probes_with_arguments_are_other_methods(desc: Desc, cfg: Cfg) {
+    desc.exists(&cfg);
+    desc.is_file(1);
+    cfg.exists(); //~ blocking-fs-probe
+}
+
+async fn metadata_bound_by_a_pattern(path: PathBuf) {
+    match tokio::fs::metadata(&path).await {
+        Err(err) => {}
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {}
+    }
+    if let Ok(found) = tokio::fs::symlink_metadata(&path) {
+        found.is_symlink();
+    }
+    let kept = tokio::fs::metadata(&path).await.unwrap();
+    kept.is_dir();
+    match load() {
+        Ok(other) if other.is_file() => {} //~ blocking-fs-probe
+        _ => {}
+    }
+}
+
+async fn metadata_of_paths(dir_entry: Entry, base: &Path, owned: PathBuf) {
+    dir_entry.metadata(); //~ blocking-fs-probe
+    base.metadata(); //~ blocking-fs-probe
+    owned.metadata(); //~ blocking-fs-probe
+    Path::new("x").metadata(); //~ blocking-fs-probe
+    let built = base.join("a");
+    built.metadata(); //~ blocking-fs-probe
+    self.config_file.metadata(); //~ blocking-fs-probe
 }
 
 async fn macros() {

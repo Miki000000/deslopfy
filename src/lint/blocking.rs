@@ -1,16 +1,29 @@
-use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, WalkEvent};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize, WalkEvent};
 
 use super::Findings;
+use super::attrs;
 use super::flow;
 use super::macros::{self, Body};
 use super::paths::Uses;
 use super::project::{CrateFacts, FileFacts, FileOrigin, FnKey, enclosing_type};
 use super::types;
 
+mod tasks;
+
 const RULE: &str = "blocking-in-async";
 const PROBE_RULE: &str = "blocking-fs-probe";
+/// Directory or file names whose code is test support.
+const TEST_PATH_PARTS: [&str; 3] = ["test", "tests", "testing"];
+/// Functions that return a `Metadata` (in a `Result`).
+const METADATA_FNS: [&str; 2] = ["metadata", "symlink_metadata"];
+/// Methods that pass a `Result`'s value through.
+const UNWRAPS: [&str; 3] = ["unwrap", "expect", "ok"];
 const TRANSITIVE_RULE: &str = "blocking-transitive";
+/// How many of the async functions that reach one blocking call the message names.
+const REACH_NAMED: usize = 3;
 const UNANALYZABLE_RULE: &str = "unanalyzable-macro";
 /// No async API shares these names, so the receiver type does not matter.
 const ALWAYS_BLOCKING: [&str; 7] = [
@@ -43,6 +56,21 @@ const STDIN_READS: [&str; 6] = [
     "read",
     "lines",
 ];
+/// Calls whose closure argument runs on a thread made for blocking: the sanctioned place for it.
+const RUNS_ELSEWHERE: [&str; 5] = [
+    "spawn",
+    "spawn_blocking",
+    "block_in_place",
+    "block",
+    "unblock",
+];
+/// A name with one of these words says its value is a filesystem path.
+const PATH_WORDS: [&str; 3] = ["path", "dir", "file"];
+/// Constructors and methods whose result is a path.
+const PATH_BUILDERS: [&str; 3] = ["join", "as_path", "to_path_buf"];
+const PATH_CONSTRUCTORS: [&str; 3] = ["Path::new", "PathBuf::from", "PathBuf::new"];
+/// `Path` methods that `Metadata` and `FileType` share: on those they read memory.
+const META_READS: [&str; 3] = ["is_file", "is_dir", "is_symlink"];
 /// `Path`/`PathBuf` methods that stat or read the filesystem; tokio's versions are awaited.
 const FS_PROBES: [&str; 10] = [
     "exists",
@@ -96,6 +124,8 @@ impl Site {
 /// keys when the callee's module is unknown (a glob import), of which at most one exists.
 pub struct Call {
     pub offset: usize,
+    /// The function the async body sits in.
+    pub func: String,
     pub keys: Vec<FnKey>,
     pub shown: String,
 }
@@ -126,6 +156,7 @@ pub fn check(
     file: &FileFacts<'_>,
     path: &str,
 ) {
+    tasks::check(cx, root, uses);
     let walk = Walk {
         uses,
         origin: &file.origin,
@@ -146,23 +177,113 @@ pub fn check(
         let msg = site_message(&site);
         cx.at(site.offset, site.rule, msg);
     }
-    let Some(facts) = file.facts else { return };
-    let calls: Vec<Call> = found
-        .calls
+    let Some(facts) = file.facts else {
+        return;
+    };
+    let calls = live_calls(found.calls, root, path, cx.is_test_file());
+    report_chains(cx, facts, calls, path);
+}
+
+/// Test helpers block on purpose: any directory or file stem named like a test module.
+fn in_test_path(path: &str) -> bool {
+    path.split('/')
+        .map(|part| part.strip_suffix(".rs").unwrap_or(part))
+        .any(|part| TEST_PATH_PARTS.contains(&part))
+}
+
+/// The calls that count: not in test code, not in a test path, not in an entry point's start-up.
+fn live_calls(calls: Vec<Call>, root: &SyntaxNode, path: &str, test_file: bool) -> Vec<Call> {
+    if in_test_path(path) {
+        return Vec::new();
+    }
+    let startup = startup_zones(root, path);
+    calls
         .into_iter()
-        .filter(|call| !cx.in_test_at(root, call.offset))
+        .filter(|call| !in_test_code(root, call.offset, test_file))
         .filter(|call| !in_startup(&startup, call.offset))
-        .collect();
+        .collect()
+}
+
+fn in_test_code(root: &SyntaxNode, offset: usize, test_file: bool) -> bool {
+    test_file
+        || u32::try_from(offset)
+            .ok()
+            .and_then(|at| root.token_at_offset(TextSize::from(at)).right_biased())
+            .and_then(|tok| tok.parent())
+            .is_some_and(|parent| attrs::in_test(&parent))
+}
+
+/// The async call sites of a file, for the crate-wide count of who reaches each blocking leaf.
+pub fn async_calls(root: &SyntaxNode, uses: &Uses, file: &FileFacts<'_>, path: &str) -> Vec<Call> {
+    let walk = Walk {
+        uses,
+        origin: &file.origin,
+        facts: file.facts,
+        anchor: None,
+        map: &|offset| offset,
+    };
+    let mut found = Found::default();
+    async_bodies(root, None, &walk, &mut found);
+    live_calls(found.calls, root, path, file.is_test_file)
+}
+
+/// One finding per blocking leaf for the whole crate, at its first call site in crate order
+/// (path, then offset); the facts hold every site, so the choice does not depend on lint order.
+fn report_chains(cx: &mut Findings<'_>, facts: &CrateFacts, calls: Vec<Call>, path: &str) {
     for call in calls {
-        if let Some(chain) = call.keys.iter().find_map(|key| facts.blocking_chain(key)) {
-            cx.at(
-                call.offset,
-                TRANSITIVE_RULE,
-                format!(
-                    "`{}` blocks: {chain}; that stalls the runtime worker, so break the chain at the first link by making that callee async or calling it through `spawn_blocking`",
-                    call.shown
-                ),
-            );
+        let Some((chain, leaf)) = facts.blocking_chain_of(&call.keys) else {
+            continue;
+        };
+        let Some(reach) = facts.blocking_reach(&leaf) else {
+            continue;
+        };
+        let is_first = reach
+            .keys()
+            .next()
+            .is_some_and(|(first, at)| first == path && *at == call.offset);
+        if !is_first {
+            continue;
+        }
+        let shown = &call.shown;
+        let extra = reach_note(reach);
+        cx.at(
+            call.offset,
+            TRANSITIVE_RULE,
+            format!(
+                "`{shown}` blocks: {chain}; that stalls the runtime worker, so fix the blocking call at the end of the chain (make it async or run it through `spawn_blocking`){extra}"
+            ),
+        );
+    }
+}
+
+/// How many async functions reach the leaf and the first of them; empty for one call site.
+fn reach_note(reach: &BTreeMap<(String, usize), String>) -> String {
+    let mut functions: Vec<&str> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for ((path, _), name) in reach {
+        if seen.insert((path, name)) {
+            functions.push(name);
+        }
+    }
+    let sites = reach.len();
+    let count = functions.len();
+    let named = functions
+        .iter()
+        .take(REACH_NAMED)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (count, sites) {
+        (1, 1) => String::new(),
+        (1, _) => format!("; reached from 1 async function through {sites} call sites: {named}"),
+        _ => {
+            let more = count.saturating_sub(REACH_NAMED);
+            let rest = if more == 0 {
+                String::new()
+            } else {
+                format!(" (+{more} more)")
+            };
+            format!("; reached from {count} async functions: {named}{rest}")
         }
     }
 }
@@ -254,8 +375,8 @@ fn node_range(node: &SyntaxNode) -> std::ops::Range<usize> {
 
 /// A `#[tokio::main]`-style function, or the top-level `async fn main` of a crate or binary root.
 fn is_entry_point(function: &ast::Fn, path: &str) -> bool {
-    let attributed = super::attrs::attrs_of(function.syntax()).any(|attr| {
-        let segments = super::attrs::path_of(&attr);
+    let attributed = attrs::attrs_of(function.syntax()).any(|attr| {
+        let segments = attrs::path_of(&attr);
         matches!(segments.as_slice(), [runtime, last]
             if last == "main" && MAIN_RUNTIMES.contains(&runtime.as_str()))
     });
@@ -356,6 +477,14 @@ fn is_async(node: &SyntaxNode) -> bool {
         .any(|element| element.kind() == SyntaxKind::ASYNC_KW)
 }
 
+/// Name of the function an async body sits in, for the message that lists who reaches a leaf.
+fn enclosing_fn_name(body: &SyntaxNode) -> String {
+    body.ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.name())
+        .map_or_else(|| "{async block}".to_owned(), |name| name.text().to_owned())
+}
+
 /// Nested async bodies and macro-nested async bodies are left to `async_bodies`.
 fn visit_body(body: &SyntaxNode, walk: &Walk<'_>, out: &mut Found) {
     let mut events = body.preorder();
@@ -382,6 +511,7 @@ fn visit_body(body: &SyntaxNode, walk: &Walk<'_>, out: &mut Found) {
             Finding::Site(rule, what) => out.sites.push(Site { offset, rule, what }),
             Finding::Call(keys, shown) => out.calls.push(Call {
                 offset,
+                func: enclosing_fn_name(body),
                 keys,
                 shown,
             }),
@@ -441,7 +571,7 @@ fn runs_elsewhere(node: &SyntaxNode) -> bool {
             path_expr.path()?.segment()?.name_ref()
         })
         .or_else(|| ast::MethodCallExpr::cast(call).and_then(|method| method.name_ref()));
-    name.is_some_and(|name| matches!(name.text(), "spawn" | "spawn_blocking"))
+    name.is_some_and(|name| RUNS_ELSEWHERE.contains(&name.text()))
 }
 
 /// Method findings point at the method name, so in a chain split over lines they land on the
@@ -458,7 +588,7 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
         {
             return Some((Finding::Site(RULE, full.join("::")), at));
         }
-        let keys = walk.origin.call_keys(&path, walk.uses, walk.anchor);
+        let keys = crate_call_keys(&path, walk);
         return Some((Finding::Call(keys, path.syntax().text().to_string()), at));
     }
     let call = ast::MethodCallExpr::cast(node.clone())?;
@@ -468,7 +598,11 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
     if method_blocks(&call, &name, walk) {
         return Some((Finding::Site(RULE, format!(".{name}()")), name_at));
     }
-    if FS_PROBES.contains(&name.as_str()) && !awaited(call.syntax()) && !receiver_awaited(&call) {
+    if FS_PROBES.contains(&name.as_str())
+        && !awaited(call.syntax())
+        && !receiver_awaited(&call)
+        && probes_filesystem(&call, &name)
+    {
         return Some((Finding::Site(PROBE_RULE, format!(".{name}()")), name_at));
     }
     let receiver = call.receiver()?;
@@ -492,6 +626,165 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
         Finding::Call(vec![FnKey::Assoc { ty, name }], shown),
         name_at,
     ))
+}
+
+/// The crate functions a call may mean; an associated function of a type the crate does not own
+/// (`reqwest::Client::new`) is not looked up by its type's bare name.
+fn crate_call_keys(path: &ast::Path, walk: &Walk<'_>) -> Vec<FnKey> {
+    let mut keys = walk.origin.call_keys(path, walk.uses, walk.anchor);
+    let foreign = walk
+        .facts
+        .is_some_and(|facts| facts.owns(path, walk.uses, walk.anchor) == Some(false));
+    if foreign {
+        keys.retain(|key| !matches!(key, FnKey::Assoc { .. }));
+    }
+    keys
+}
+
+/// Whether a probe method reads the filesystem: `metadata` also names gRPC and HTTP metadata, and
+/// `is_dir` on a `Metadata` or `FileType` value reads memory.
+fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
+    if call
+        .arg_list()
+        .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(receiver) = call.receiver() else {
+        return true;
+    };
+    if name == "metadata" {
+        return is_path_like(&receiver, call.syntax());
+    }
+    if META_READS.contains(&name) {
+        return !single_name(&receiver).is_some_and(|binding| {
+            declared_with(&binding, call.syntax(), &["Metadata", "FileType"])
+                || bound_from_metadata(&binding, call.syntax())
+        });
+    }
+    true
+}
+
+/// Whether `name` was bound by `let`, `if let` or a `match` arm from a `metadata(..)` result.
+fn bound_from_metadata(name: &str, at: &SyntaxNode) -> bool {
+    if flow::init_before(name, at).is_some_and(|init| is_metadata_result(&init)) {
+        return true;
+    }
+    let binds = |pat: Option<ast::Pat>| {
+        pat.is_some_and(|pat| {
+            pat.syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .any(|ident| ident.name().is_some_and(|bound| bound.text() == name))
+        })
+    };
+    at.ancestors().any(|node| {
+        if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+            let scrutinee = arm
+                .syntax()
+                .ancestors()
+                .find_map(ast::MatchExpr::cast)
+                .and_then(|matched| matched.expr());
+            return binds(arm.pat()) && scrutinee.is_some_and(|expr| is_metadata_result(&expr));
+        }
+        ast::IfExpr::cast(node)
+            .and_then(|branch| branch.condition())
+            .is_some_and(|cond| {
+                cond.syntax()
+                    .descendants()
+                    .filter_map(ast::LetExpr::cast)
+                    .any(|let_expr| {
+                        binds(let_expr.pat())
+                            && let_expr
+                                .expr()
+                                .is_some_and(|expr| is_metadata_result(&expr))
+                    })
+            })
+    })
+}
+
+/// `metadata(..)`/`symlink_metadata(..)`, as a call or method, through `.await`, `?` and unwraps.
+fn is_metadata_result(expr: &ast::Expr) -> bool {
+    let through = |inner: Option<ast::Expr>| inner.is_some_and(|inner| is_metadata_result(&inner));
+    if let ast::Expr::AwaitExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::TryExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::ParenExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::CallExpr(call) = expr {
+        return matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+            if path.path().and_then(|full| full.segment()).and_then(|seg| seg.name_ref())
+                .is_some_and(|last| METADATA_FNS.contains(&last.text())));
+    }
+    let ast::Expr::MethodCallExpr(call) = expr else {
+        return false;
+    };
+    let name = call.name_ref();
+    let name = name.as_ref().map_or("", |name| name.text());
+    METADATA_FNS.contains(&name) || (UNWRAPS.contains(&name) && through(call.receiver()))
+}
+
+fn single_name(expr: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    Some(path.path()?.as_single_name_ref()?.text().to_owned())
+}
+
+fn is_path_like(expr: &ast::Expr, at: &SyntaxNode) -> bool {
+    if let ast::Expr::ParenExpr(inner) = expr {
+        return inner.expr().is_some_and(|inner| is_path_like(&inner, at));
+    }
+    if let ast::Expr::RefExpr(inner) = expr {
+        return inner.expr().is_some_and(|inner| is_path_like(&inner, at));
+    }
+    if let ast::Expr::FieldExpr(field) = expr {
+        return field
+            .name_ref()
+            .is_some_and(|name| names_a_path(name.text()));
+    }
+    if let Some(name) = single_name(expr) {
+        return names_a_path(&name)
+            || declared_with(&name, at, &["Path"])
+            || flow::init_before(&name, at).is_some_and(|init| builds_a_path(&init));
+    }
+    builds_a_path(expr)
+}
+
+fn names_a_path(name: &str) -> bool {
+    name.to_lowercase()
+        .split('_')
+        .any(|word| PATH_WORDS.contains(&word))
+}
+
+fn builds_a_path(expr: &ast::Expr) -> bool {
+    if let ast::Expr::MethodCallExpr(call) = expr {
+        return call
+            .name_ref()
+            .is_some_and(|name| PATH_BUILDERS.iter().any(|known| name.text() == *known));
+    }
+    let ast::Expr::CallExpr(call) = expr else {
+        return false;
+    };
+    call.expr().is_some_and(|callee| {
+        let written = callee.syntax().text().to_string();
+        PATH_CONSTRUCTORS
+            .iter()
+            .any(|known| written.ends_with(known))
+    })
+}
+
+/// Whether the nearest typed `let` or parameter that binds `name` is declared with a type
+/// naming one of `words`.
+fn declared_with(name: &str, at: &SyntaxNode, words: &[&str]) -> bool {
+    flow::declared_type(name, at).is_some_and(|ty| {
+        let written = ty.syntax().text().to_string();
+        words.iter().any(|word| written.contains(word))
+    })
 }
 
 fn method_blocks(call: &ast::MethodCallExpr, name: &str, walk: &Walk<'_>) -> bool {

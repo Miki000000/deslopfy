@@ -85,18 +85,20 @@ fn cfg_of(function: &ast::Fn) -> String {
 /// A committed output of a generator says so in its first lines; its copies are not the
 /// author's to merge.
 fn is_generated(root: &SyntaxNode) -> bool {
-    root.text()
-        .to_string()
-        .lines()
-        .take(GENERATED_HEADER_LINES)
-        .any(|line| {
-            let lower = line.to_lowercase();
-            lower.contains("@generated") || lower.contains("do not edit")
-        })
-}
-
-fn is_tests_path(path: &str) -> bool {
-    path.starts_with("tests/") || path.contains("/tests/")
+    let mut header = String::new();
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+    {
+        header.push_str(token.text());
+        if header.matches('\n').count() >= GENERATED_HEADER_LINES {
+            break;
+        }
+    }
+    header.lines().take(GENERATED_HEADER_LINES).any(|line| {
+        let lower = line.to_lowercase();
+        lower.contains("@generated") || lower.contains("do not edit")
+    })
 }
 
 fn in_trait_impl(function: &ast::Fn) -> bool {
@@ -115,14 +117,14 @@ fn line_of(text: &str, offset: usize) -> usize {
 
 /// Adds every function of the file to the crate's table of bodies.
 pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode) {
-    if is_tests_path(path) || is_generated(root) {
+    if is_generated(root) {
         return;
     }
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let (Some(key), Some(name)) = (fingerprint(&function), function.name()) else {
             continue;
         };
-        let offset: usize = function.syntax().text_range().start().into();
+        let offset: usize = name.syntax().text_range().start().into();
         facts.dup_sites.entry(key).or_default().push(Site {
             path: path.to_owned(),
             line: line_of(text, offset),
@@ -147,7 +149,10 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, path: &str, file: &FileFa
         let Some(sites) = facts.dup_sites.get(&key) else {
             continue;
         };
-        let offset: usize = function.syntax().text_range().start().into();
+        let Some(name) = function.name() else {
+            continue;
+        };
+        let offset: usize = name.syntax().text_range().start().into();
         let here = cx.line_of(offset);
         let mut ordered: Vec<&Site> = sites.iter().collect();
         ordered.sort();
