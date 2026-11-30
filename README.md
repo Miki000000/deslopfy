@@ -95,6 +95,8 @@ The blind spots. Each snippet is a fixture (`tests/fixtures/no_type_information.
   }
   ```
 
+  The receiver decides here because a dropped channel `send` is an idiom, so `send` is reported only on a receiver known to be a crate type; the same holds for the method names std also has (`get`, `pop`, `find`, ..).
+
 - **Methods by name.** A method is tied to a type by its name and number of arguments. Where two types have a method of the same name, the crate fact is true only when every definition agrees (`Result` everywhere), so a call is reported only when it cannot mean the other one. That cuts false positives and costs findings:
 
   ```rust
@@ -380,6 +382,6 @@ A rule change lands only with its corpus diff reviewed in the PR, and every find
 
 ## Limits
 
-No types: rules match by name, arity and `use`-resolved paths (a `Result` alias is invisible; `self`-only method graph for `blocking-transitive`). Comment rules understand English and Portuguese, plus the reason words of a few other languages for `comment-without-why`; `step-comment` numbers and step labels work in several languages. Portuguese lists are measured on no corpus, so they are kept narrow. Heuristics have false negatives by design; precision comes first. A `#[cfg(test)] mod x;` is found only at the top level of a file (`#[path]` not followed); `http-no-timeout` judges a builder only when its chain reaches `.build()`; `shell-format` takes any `-c` in the same function as the shell flag.
+No type information: see [No type information (by design)](#no-type-information-by-design); `blocking-transitive` follows method calls on `self` only. Comment rules understand English and Portuguese, plus the reason words of a few other languages for `comment-without-why`; `step-comment` numbers and step labels work in several languages. Portuguese lists are measured on no corpus, so they are kept narrow. A `#[cfg(test)] mod x;` is found only at the top level of a file (`#[path]` not followed); `http-no-timeout` judges a builder only when its chain reaches `.build()`; `shell-format` takes any `-c` in the same function as the shell flag.
 
 License: MIT OR Apache-2.0.
