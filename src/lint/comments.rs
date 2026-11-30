@@ -597,6 +597,9 @@ fn is_divider(comment: &str) -> bool {
     let Some((run, title)) = leading_run(body) else {
         return false;
     };
+    if !title.is_empty() && !title.starts_with(char::is_whitespace) {
+        return false;
+    }
     let title = title.trim();
     let closing_removed = title
         .trim_end_matches(|ch: char| DIVIDER_CHARS.contains(ch) || is_box_drawing(ch))

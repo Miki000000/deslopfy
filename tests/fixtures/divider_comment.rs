@@ -29,6 +29,12 @@ fn g() {}
 fn h() {}
 
 //@ file: src/clean.rs
+// ----> next state
+fn arrows() {}
+
+// ====> done
+fn done() {}
+
 /// ==========
 /// a doc table border
 fn a() {}
