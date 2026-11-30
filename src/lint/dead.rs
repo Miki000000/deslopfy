@@ -221,6 +221,24 @@ fn balanced(tokens: &[String]) -> bool {
     depth == 0
 }
 
+/// The message for a variant or a field, whose use is not a mention of its name: a variant is
+/// used when built, a field when read.
+fn member_message(
+    target: &SyntaxNode,
+    known: &str,
+    lint: &str,
+    facts: Option<&CrateFacts>,
+) -> Option<String> {
+    if target.kind() == SyntaxKind::VARIANT
+        && !facts.is_some_and(|known_facts| known_facts.constructed.contains(known))
+    {
+        return Some(format!(
+            "variant `{known}` is never constructed and the allow hides that; construct it or delete it"
+        ));
+    }
+    (target.kind() == SyntaxKind::RECORD_FIELD).then(|| field_message(known, lint, facts))
+}
+
 /// The message for an `allow` that stays on a dead or unused thing, by what is true of it: what
 /// the crate does with the item decides, not only whether it is `pub`.
 fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFacts<'_>) -> String {
@@ -240,8 +258,8 @@ fn classify(target: &SyntaxNode, name: Option<&str>, lint: &str, file: &FileFact
         );
     }
     let facts = file.facts;
-    if target.kind() == SyntaxKind::RECORD_FIELD {
-        return field_message(known, lint, facts);
+    if let Some(msg) = member_message(target, known, lint, facts) {
+        return msg;
     }
     let is_method = target
         .ancestors()

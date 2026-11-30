@@ -56,6 +56,27 @@ impl Payment {
 #[allow(dead_code)] //~ silenced-dead-code: used in production code
 fn used_elsewhere() {}
 
+enum Msg {
+    #[allow(dead_code)] //~ silenced-dead-code: variant `ReplaceCoord` is never constructed
+    ReplaceCoord(u8),
+    #[allow(dead_code)] //~ silenced-dead-code: suppresses nothing
+    Built(u8),
+    #[allow(dead_code)] //~ silenced-dead-code: variant `Never` is never constructed
+    Never,
+}
+
+fn handle(message: Msg) {
+    match message {
+        Msg::ReplaceCoord(coord) => use_it(coord),
+        Msg::Built(value) => use_it(value),
+        Msg::Never => {}
+    }
+}
+
+fn make() -> Msg {
+    Msg::Built(1)
+}
+
 struct Runner;
 
 impl Runner {

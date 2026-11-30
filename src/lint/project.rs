@@ -154,6 +154,10 @@ pub struct CrateFacts {
     /// Field names read somewhere: `x.name` not being assigned, or named in a pattern. A field
     /// only written in a struct literal or by `=` is never read.
     pub(crate) field_reads: BTreeSet<String>,
+    /// Names written as a value or call or in a struct-literal path (`Msg::Quit`,
+    /// `Msg::Move(..)`, `Msg::Resize { .. }`), as opposed to in a pattern: what builds an enum
+    /// variant, so a variant only matched on is never constructed.
+    pub(crate) constructed: BTreeSet<String>,
     /// Modules declared `pub mod name`, and whether the crate has a `src/lib.rs`, to tell an item
     /// reachable from outside from one only the crate itself can see.
     pub(crate) pub_modules: BTreeSet<String>,
@@ -525,6 +529,23 @@ const STD_MACROS: [&str; 33] = [
     "module_path",
 ];
 
+/// The last segment of every path used as an expression, which is where a variant is built.
+fn record_constructions(facts: &mut CrateFacts, root: &SyntaxNode) {
+    let expression_paths = root
+        .descendants()
+        .filter_map(ast::PathExpr::cast)
+        .filter_map(|expr| expr.path());
+    let literal_paths = root
+        .descendants()
+        .filter_map(ast::RecordExpr::cast)
+        .filter_map(|expr| expr.path());
+    for path in expression_paths.chain(literal_paths) {
+        if let Some(name) = path.segment().and_then(|segment| segment.name_ref()) {
+            facts.constructed.extend([name.text().to_owned()]);
+        }
+    }
+}
+
 /// The fields that are read somewhere, as `x.name` or in a pattern.
 fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
     for access in root.descendants().filter_map(ast::FieldExpr::cast) {
@@ -583,6 +604,7 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
             .filter_map(|defined| Some(defined.name()?.text().to_owned())),
     );
     record_field_reads(facts, root);
+    record_constructions(facts, root);
     for name in root.descendants().filter_map(ast::NameRef::cast) {
         let mentioned = name.text().to_owned();
         if in_tests_dir || super::attrs::in_test(name.syntax()) {
