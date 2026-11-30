@@ -121,6 +121,29 @@ async fn probes_of_values_that_are_not_paths(request: Request, meta: Metadata, k
     info.is_symlink();
 }
 
+async fn probes_with_arguments_are_other_methods(desc: Desc, cfg: Cfg) {
+    desc.exists(&cfg);
+    desc.is_file(1);
+    cfg.exists(); //~ blocking-fs-probe
+}
+
+async fn metadata_bound_by_a_pattern(path: PathBuf) {
+    match tokio::fs::metadata(&path).await {
+        Err(err) => {}
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {}
+    }
+    if let Ok(found) = tokio::fs::symlink_metadata(&path) {
+        found.is_symlink();
+    }
+    let kept = tokio::fs::metadata(&path).await.unwrap();
+    kept.is_dir();
+    match load() {
+        Ok(other) if other.is_file() => {} //~ blocking-fs-probe
+        _ => {}
+    }
+}
+
 async fn metadata_of_paths(dir_entry: Entry, base: &Path, owned: PathBuf) {
     dir_entry.metadata(); //~ blocking-fs-probe
     base.metadata(); //~ blocking-fs-probe

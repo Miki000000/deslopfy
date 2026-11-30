@@ -1,4 +1,4 @@
-use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasArgList as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, WalkEvent};
 
 use super::Findings;
@@ -14,6 +14,10 @@ const RULE: &str = "blocking-in-async";
 const PROBE_RULE: &str = "blocking-fs-probe";
 /// Directory or file names whose code is test support.
 const TEST_PATH_PARTS: [&str; 3] = ["test", "tests", "testing"];
+/// Functions that return a `Metadata` (in a `Result`).
+const METADATA_FNS: [&str; 2] = ["metadata", "symlink_metadata"];
+/// Methods that pass a `Result`'s value through.
+const UNWRAPS: [&str; 3] = ["unwrap", "expect", "ok"];
 const TRANSITIVE_RULE: &str = "blocking-transitive";
 const UNANALYZABLE_RULE: &str = "unanalyzable-macro";
 /// No async API shares these names, so the receiver type does not matter.
@@ -591,6 +595,12 @@ fn crate_call_keys(path: &ast::Path, walk: &Walk<'_>) -> Vec<FnKey> {
 /// Whether a probe method reads the filesystem: `metadata` also names gRPC and HTTP metadata, and
 /// `is_dir` on a `Metadata` or `FileType` value reads memory.
 fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
+    if call
+        .arg_list()
+        .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
     let Some(receiver) = call.receiver() else {
         return true;
     };
@@ -600,9 +610,73 @@ fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
     if META_READS.contains(&name) {
         return !single_name(&receiver).is_some_and(|binding| {
             declared_with(&binding, call.syntax(), &["Metadata", "FileType"])
+                || bound_from_metadata(&binding, call.syntax())
         });
     }
     true
+}
+
+/// Whether `name` was bound by `let`, `if let` or a `match` arm from a `metadata(..)` result.
+fn bound_from_metadata(name: &str, at: &SyntaxNode) -> bool {
+    if flow::init_before(name, at).is_some_and(|init| is_metadata_result(&init)) {
+        return true;
+    }
+    let binds = |pat: Option<ast::Pat>| {
+        pat.is_some_and(|pat| {
+            pat.syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .any(|ident| ident.name().is_some_and(|bound| bound.text() == name))
+        })
+    };
+    at.ancestors().any(|node| {
+        if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+            let scrutinee = arm
+                .syntax()
+                .ancestors()
+                .find_map(ast::MatchExpr::cast)
+                .and_then(|matched| matched.expr());
+            return binds(arm.pat()) && scrutinee.is_some_and(|expr| is_metadata_result(&expr));
+        }
+        ast::IfExpr::cast(node)
+            .and_then(|branch| branch.condition())
+            .is_some_and(|cond| {
+                cond.syntax()
+                    .descendants()
+                    .filter_map(ast::LetExpr::cast)
+                    .any(|let_expr| {
+                        binds(let_expr.pat())
+                            && let_expr
+                                .expr()
+                                .is_some_and(|expr| is_metadata_result(&expr))
+                    })
+            })
+    })
+}
+
+/// `metadata(..)`/`symlink_metadata(..)`, as a call or method, through `.await`, `?` and unwraps.
+fn is_metadata_result(expr: &ast::Expr) -> bool {
+    let through = |inner: Option<ast::Expr>| inner.is_some_and(|inner| is_metadata_result(&inner));
+    if let ast::Expr::AwaitExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::TryExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::ParenExpr(inner) = expr {
+        return through(inner.expr());
+    }
+    if let ast::Expr::CallExpr(call) = expr {
+        return matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+            if path.path().and_then(|full| full.segment()).and_then(|seg| seg.name_ref())
+                .is_some_and(|last| METADATA_FNS.contains(&last.text())));
+    }
+    let ast::Expr::MethodCallExpr(call) = expr else {
+        return false;
+    };
+    let name = call.name_ref();
+    let name = name.as_ref().map_or("", |name| name.text());
+    METADATA_FNS.contains(&name) || (UNWRAPS.contains(&name) && through(call.receiver()))
 }
 
 fn single_name(expr: &ast::Expr) -> Option<String> {
