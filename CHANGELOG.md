@@ -27,7 +27,7 @@
 - `debug-print-leftover` reports `dbg!` outside tests, and messages opening with the word `debug` (any case, no colon needed).
 - `test-cannot-fail` no longer reports an early `return` guarded by an environment condition (`cfg!`, `env!`, `env::var`, a `has_*`/`is_*` free function, or a call named `*supports*`, `*available*`, `*installed*`, `*exists*`, `*enabled*`, `*version*`, also inside `matches!`): it is a run-time skip. A method such as `outcome.is_ready()` is still reported.
 - `narrative-comment` reports `as requested` when the comment opens with it and `by` does not follow, or when the comment also has an edit verb (`added`, `changed`, `removed`, `renamed`, `updated`, `moved`, `fixed`, `refactored`); `bind the key as requested` and `as requested by the client` are not reported.
-- `blocking-transitive` reports one finding per blocking call per async function: repeated calls to the same callee (same spelling) reaching the same blocking leaf give one finding on the first call, and the message counts the extra call sites.
+- `blocking-transitive` reports one finding per blocking call for the whole crate, at its first call site (path, then offset), instead of one per call: the message ends with `; reached from N async functions: a, b, c (+M more)` and says to fix the blocking call at the end of the chain. A `lint-allow` on that line covers every site that reaches the call.
 
 ### Added
 - Custom rules: `Check::macro_arms` returning `MacroArms::Read` runs the check on each `macro_rules!` arm too (`SourceFile::is_macro_arm`); `CrateFacts::function_returns_result`, `method_returns_result`, `functions_named` and `diverges` are public; `[options.<custom-rule>]` tables reach the check through `Options::custom`, and `deslopfy::toml` is re-exported.
@@ -58,6 +58,14 @@
 - `--version` / `-V`; `--format github` (`::error file=,line=,col=,title=::msg` annotations); JSON findings carry `why` and `fix`; a CI workflow.
 
 ### Fixed
+- `silenced-dead-code`: a variant counts as built only when written as `Enum::Variant`, `Self::Variant` in the enum's `impl`, or bare after a `use`; another type's variant of the same name no longer proves it, so an allow on an enum whose variant is only matched on is not reported as suppressing nothing.
+- `http-no-timeout`: a request made straight from the client constructor is not reported when its method chain reaches `.timeout(..)`.
+- `select-timer-reset`: a `now` that is only the default of `unwrap_or_else`/`unwrap_or`/`map_or` on a stored deadline is not a deadline that moves.
+- `test-cannot-fail`: a `return` is a skip when a `//` comment with the word skip sits directly above the `if`/`let .. else` or inside its branch, or when it is the whole `else` of `let Some(x) = helper(..) else { return; }` and `helper` is defined in test code (a file under `tests/`, a `#[cfg(test)]` item, or a module named `test_utils`, `testing`, `testchild`, `test`, `tests`).
+- `sql-format`: an interpolated value that is a call named `quote_ident`, `quote_identifier`, `escape_*` or listed in `trusted-wrappers`, or a local built through one, is not data; another plain value in the same `format!` keeps the finding.
+- `sleep-in-test`: a sleep in an `impl` method of test code (a test double) and a sleep with a `//` reason comment on the line above or after it are not reported.
+- `debug-print-leftover`: nothing is reported inside a function whose name starts with `debug`.
+- `comment-without-why`: section titles (`// ===== Title =====`, `// ---- x ----`) are not reported.
 - A `.rs` file that is not Rust source (its first syntax error is on line 1, or it has a syntax error and holds an ESC character) is skipped with one warning and yields no findings; a syntax error on a later line keeps the old warning and the findings, and a file that parses is linted even with an ESC in a literal.
 - `drop-call-result` and the other `Result` rules: an awaited `recv()` (the async channel one returns an `Option`) counts only on a receiver known to be a type of the crate whose `recv` returns a `Result`; a blocking `recv()` is unchanged. With `channel-sends` off, a crate `send` that returns a `Result` makes a dropped send reportable only on `self` or a known crate receiver, in both forms (`let _ = tx.send(..)` and `tx.send(..).ok();`).
 - `log-without-cause`: `Err(_req)` (an underscore name other than `_`, `_e`, `_err`, `_error`) is not reported, the payload is not an error.
