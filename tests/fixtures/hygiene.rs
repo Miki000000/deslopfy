@@ -35,6 +35,31 @@ fn comments() {
     run();
     // stubborn retries are capped, because mpv hangs
     run();
+    // … and drop the dummy guard later
+    run();
+    // replace the {name} placeholder with the value
+    run();
+    // one placeholder per column
+    run();
+    // stub resolver for DNS
+    run();
+    // in production you would retry here //~ deferral-phrase
+    run();
+    // in a real application this is configurable //~ deferral-phrase
+    run();
+    // for demonstration purposes only //~ deferral-phrase
+    run();
+    // omitted for brevity //~ deferral-phrase
+    run();
+    // rest of the code goes here //~ deferral-phrase
+    run();
+    // your code here //~ deferral-phrase
+    run();
+    // implementation goes here //~ deferral-phrase
+    run();
+    // the rest of the codec state
+    run();
+    let in_a_string = "omitted for brevity";
 }
 
 #[cfg(test)]
@@ -85,6 +110,16 @@ fn narrative() {
     // fixed size, since the terminal is 80 columns
     run();
     // items moved to the front render last, so they stay on top
+    run();
+    // the socket is no longer readable
+    run();
+    // reuse the buffer we previously allocated
+    run();
+    // notify when the status changed to Done
+    run();
+    // the field is length-prefixed: u32, then the bytes
+    run();
+    // as requested by the client, the list is sorted
     run();
 }
 
@@ -313,3 +348,35 @@ fn precise() {
 const SEEK_STEP: u32 = 5;
 
 fn tidy(used: u8) {}
+
+//@ file: src/lib.rs
+#![allow(clippy::too_many_lines)] //~ blanket-expect: [lints]
+
+//@ file: src/explained.rs
+// needed for divan
+#![allow(dead_code)]
+
+#![allow(
+    // a link to the clippy issue
+    clippy::first,
+    clippy::second, // trailing reason
+)]
+
+#![allow( //~ blanket-expect: clippy::bare
+    // a link to the clippy issue
+    clippy::explained,
+    clippy::bare,
+)]
+
+// the sandbox forbids the other form
+#[allow(clippy::all)]
+fn explained_group() {}
+
+#[allow(clippy::all)] // upstream lint is wrong here
+fn trailing_group() {}
+
+//@ file: src/families.rs
+fn connect() {}
+fn connect_v6() {}
+fn listen_v4() {}
+fn listen() {}

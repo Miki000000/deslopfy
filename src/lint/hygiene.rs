@@ -11,11 +11,18 @@ use super::project::CrateFacts;
 use crate::check::SourceFile;
 
 /// Phrases that announce unfinished work in a `//` or `/* */` comment; matched as whole words.
-const COMMENT_PHRASES: [&[&str]; 4] = [
+const COMMENT_PHRASES: [&[&str]; 11] = [
     &["for", "now"],
     &["not", "yet", "implemented"],
     &["in", "a", "real", "implementation"],
     &["for", "simplicity"],
+    &["in", "production", "you", "would"],
+    &["in", "a", "real", "application"],
+    &["for", "demonstration", "purposes"],
+    &["omitted", "for", "brevity"],
+    &["rest", "of", "the", "code"],
+    &["your", "code", "here"],
+    &["implementation", "goes", "here"],
 ];
 /// In docs only the phrases that are unambiguous: "for simplicity" explains a design there,
 /// and "not yet implemented" may describe the domain (commands a server does not support), so
@@ -37,17 +44,31 @@ const STRING_PHRASES: [&[&str]; 2] = [
 ];
 /// Single words that mean the same, but only in comments, since a string may name one legitimately.
 const DEFERRAL_WORDS: [&str; 3] = ["stub", "placeholder", "dummy"];
+/// Words before a [`DEFERRAL_WORDS`] entry that keep it the subject of the comment.
+const OPENING_FILLER: [&str; 9] = ["this", "is", "it", "s", "a", "an", "the", "just", "only"];
+/// Words after a [`DEFERRAL_WORDS`] entry that still say the code itself is unfinished.
+const DEFERRAL_CONTINUATIONS: [&str; 8] = [
+    "until",
+    "for",
+    "to",
+    "data",
+    "value",
+    "values",
+    "implementation",
+    "code",
+];
 const TEMPORARY_NOUNS: [&str; 4] = ["fix", "workaround", "solution", "hack"];
-/// A comment that tells the history of an edit instead of the reason for the code.
-const NARRATIVE_PHRASES: [&[&str]; 8] = [
+/// The history of an edit, wherever it sits in a comment.
+const NARRATIVE_ANYWHERE: [&[&str]; 1] = [&["to", "fix", "the", "bug"]];
+/// Phrases that are history when a comment opens with them, and a description of the code
+/// elsewhere (`the socket is no longer readable`).
+const NARRATIVE_OPENINGS: [&[&str]; 6] = [
     &["now", "uses"],
-    &["to", "fix", "the", "bug"],
     &["this", "previously"],
     &["it", "previously"],
     &["we", "previously"],
     &["no", "longer"],
     &["changed", "to"],
-    &["as", "requested"],
 ];
 /// The same history, told by a comment that opens with the edit: `Added this to fix ..`,
 /// `Changed from i32 to i64`. Only at the start, where `added entries`, `updated to the cursor`
@@ -69,7 +90,7 @@ const EDIT_LOG_OPENINGS: [&[&str]; 13] = [
 ];
 /// Docs say what an item is, so only phrases that cannot be anything else count there: a doc may
 /// legitimately say a thing was `previously` something, or `no longer` does a thing.
-const DOC_NARRATIVE_PHRASES: [&[&str]; 2] = [&["now", "uses"], &["as", "requested"]];
+const DOC_NARRATIVE_PHRASES: [&[&str]; 1] = [&["now", "uses"]];
 const LINT_GROUPS: [&str; 18] = [
     "warnings",
     "unused",
@@ -116,7 +137,7 @@ pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
     if !is_example_or_bench(file.path()) {
         debug_prints(cx, root);
     }
-    blanket_expect(cx, root);
+    blanket_expect(cx, file);
     version_suffixes(cx, root);
     const_names(cx, root);
     if let Some(facts) = file.file_facts().facts {
@@ -202,6 +223,34 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
     let raw = spoken.to_ascii_lowercase();
     let text = words(&raw);
     let is_doc = tok.kind() != SyntaxKind::COMMENT;
+    if is_deferral(cx, tok, &text, &raw) {
+        cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
+    }
+    if is_narrative(&text, &raw, is_doc) {
+        cx.at(
+            offset,
+            "narrative-comment",
+            "comments say why the code is the way it is, not how it changed; delete the history (git has it)".into(),
+        );
+    }
+}
+
+/// The comment says the code itself is a stub or placeholder: the word opens it (after
+/// `this is a`) and ends it or is followed by `until`, `for` and the like. A word that names an
+/// object mid-sentence (`drop the dummy guard later`, `stub resolver`) is not a deferral.
+fn says_itself_deferred(text: &[String]) -> bool {
+    let mut rest = text
+        .iter()
+        .skip_while(|word| OPENING_FILLER.contains(&word.as_str()));
+    rest.next()
+        .is_some_and(|word| DEFERRAL_WORDS.contains(&word.as_str()))
+        && rest
+            .next()
+            .is_none_or(|next| DEFERRAL_CONTINUATIONS.contains(&next.as_str()))
+}
+
+fn is_deferral(cx: &Findings<'_>, tok: &SyntaxToken, text: &[String], raw: &str) -> bool {
+    let is_doc = tok.kind() != SyntaxKind::COMMENT;
     let temporary = text.windows(2).any(|pair| match pair {
         [first, second] => first == "temporary" && TEMPORARY_NOUNS.contains(&second.as_str()),
         _ => false,
@@ -212,60 +261,158 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
         &COMMENT_PHRASES
     };
     let loose_word = !is_doc
-        && (text
-            .iter()
-            .any(|word| DEFERRAL_WORDS.contains(&word.as_str()))
+        && (says_itself_deferred(text)
             || (text.iter().any(|word| word == "mock")
                 && !tok.parent().is_some_and(|parent| cx.in_test(&parent))));
-    let unimplemented = is_doc && says_item_unimplemented(&sentences_of(tok, &raw));
-    if phrases.iter().any(|phrase| has_phrase(&text, phrase))
+    phrases.iter().any(|phrase| has_phrase(text, phrase))
         || temporary
         || loose_word
-        || unimplemented
-    {
-        cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
-    }
-    let narrative_phrases: &[&[&str]] = if is_doc {
-        &DOC_NARRATIVE_PHRASES
-    } else {
-        &NARRATIVE_PHRASES
-    };
-    let narrative = narrative_phrases
-        .iter()
-        .any(|phrase| has_phrase(&text, phrase))
-        || !is_doc
-            && EDIT_LOG_OPENINGS
-                .iter()
-                .any(|opening| opens_with(&text, opening))
-        || raw.contains("fixed:");
-    if narrative {
-        cx.at(
-            offset,
-            "narrative-comment",
-            "comments say why the code is the way it is, not how it changed; delete the history (git has it)".into(),
-        );
-    }
+        || (is_doc && says_item_unimplemented(&sentences_of(tok, raw)))
 }
 
-/// Lint names in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`).
-fn lint_names(attr: &ast::Attr) -> Vec<String> {
-    let tokens = attrs::tokens_of(attr);
-    let open = tokens.iter().position(|tok| tok == "(");
-    let close = tokens.iter().rposition(|tok| tok == ")");
-    let (Some(open), Some(close)) = (open, close) else {
+/// A request told as history, unlike one that names who asked (`.. by the client`).
+fn says_as_requested(text: &[String]) -> bool {
+    text.windows(2).enumerate().any(|(index, pair)| {
+        pair == ["as", "requested"] && text.get(index + 2).is_none_or(|next| next != "by")
+    })
+}
+
+/// Edit history. In a `//` comment the phrases that also describe behaviour (`no longer`,
+/// `changed to`) count only at the start; `fixed:` counts only as the label that opens it.
+fn is_narrative(text: &[String], raw: &str, is_doc: bool) -> bool {
+    if says_as_requested(text) {
+        return true;
+    }
+    if is_doc {
+        return DOC_NARRATIVE_PHRASES
+            .iter()
+            .any(|phrase| has_phrase(text, phrase));
+    }
+    NARRATIVE_ANYWHERE
+        .iter()
+        .any(|phrase| has_phrase(text, phrase))
+        || NARRATIVE_OPENINGS
+            .iter()
+            .chain(&EDIT_LOG_OPENINGS)
+            .any(|opening| opens_with(text, opening))
+        || raw
+            .trim_start_matches(['/', '*'])
+            .trim_start()
+            .starts_with("fixed:")
+}
+
+/// The first Rust version with `#[expect]`, as a minor version of `1.x`.
+const EXPECT_MIN_MINOR: u32 = 81;
+
+/// Whether the package can use `#[expect]`: no declared MSRV means it can.
+fn expect_available(version: Option<&str>) -> bool {
+    version
+        .and_then(|version| version.split('.').nth(1))
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_none_or(|minor| minor >= EXPECT_MIN_MINOR)
+}
+
+fn is_crate_root(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| matches!(name, "lib.rs" | "main.rs"))
+}
+
+/// A `//` comment on the line above the attribute, or after it on its line, explains it.
+fn attr_explained(attr: &ast::Attr) -> bool {
+    let syntax = attr.syntax();
+    let above = syntax
+        .first_token()
+        .and_then(|first| first.prev_token())
+        .and_then(|prev| {
+            if prev.kind() != SyntaxKind::WHITESPACE {
+                Some(prev)
+            } else if prev.text().matches('\n').count() <= 1 {
+                prev.prev_token()
+            } else {
+                None
+            }
+        });
+    let trailing = syntax
+        .last_token()
+        .and_then(|last| last.next_token())
+        .and_then(|next| {
+            if next.kind() != SyntaxKind::WHITESPACE {
+                Some(next)
+            } else if !next.text().contains('\n') {
+                next.next_token()
+            } else {
+                None
+            }
+        });
+    [above, trailing]
+        .into_iter()
+        .flatten()
+        .any(|tok| tok.kind() == SyntaxKind::COMMENT)
+}
+
+/// Lints in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`), with whether
+/// a comment inside the parentheses explains it: on the line above it or after it on its line.
+fn lints_with_notes(attr: &ast::Attr) -> Vec<(String, bool)> {
+    let Some(tree) = attr.syntax().descendants().find_map(ast::TokenTree::cast) else {
         return Vec::new();
     };
-    tokens
-        .get(open + 1..close)
-        .unwrap_or_default()
-        .split(|tok| tok == ",")
-        .filter(|chunk| !chunk.iter().any(|tok| tok == "="))
-        .map(<[String]>::concat)
+    let mut chunks: Vec<(Vec<String>, bool)> = Vec::new();
+    let (mut open, mut note_above, mut line_break) = (false, false, false);
+    for tok in tree
+        .syntax()
+        .children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+    {
+        let kind = tok.kind();
+        if kind == SyntaxKind::WHITESPACE {
+            line_break |= tok.text().contains('\n');
+        } else if kind == SyntaxKind::COMMENT {
+            match chunks.last_mut() {
+                Some(last) if !line_break => last.1 = true,
+                _ => note_above = true,
+            }
+        } else if tok.text() == "," {
+            (open, line_break) = (false, false);
+        } else if !matches!(tok.text(), "(" | ")") {
+            if !open {
+                chunks.push((Vec::new(), note_above));
+                (open, note_above) = (true, false);
+            }
+            if let Some(last) = chunks.last_mut() {
+                last.0.push(tok.text().to_owned());
+            }
+            line_break = false;
+        }
+    }
+    chunks
+        .into_iter()
+        .filter(|(tokens, _)| !tokens.iter().any(|tok| tok == "="))
+        .map(|(tokens, explained)| (tokens.concat(), explained))
         .collect()
 }
 
-fn blanket_expect(cx: &mut Findings<'_>, root: &SyntaxNode) {
-    for attr in root.descendants().filter_map(ast::Attr::cast) {
+/// What to write instead of a wide allow: `#[expect]` needs Rust 1.81.
+const fn narrow_form(expect_ok: bool) -> &'static str {
+    if expect_ok {
+        "`#[expect(<lint>, reason = \"..\")]`"
+    } else {
+        "`#[allow(<lint>)]` with a comment giving the reason"
+    }
+}
+
+fn named_lints(open: &[&str]) -> String {
+    if open.is_empty() {
+        "a lint".to_owned()
+    } else {
+        format!("`{}`", open.join("`, `"))
+    }
+}
+
+fn blanket_expect(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
+    let narrow = narrow_form(expect_available(file.rust_version()));
+    for attr in file.tree().descendants().filter_map(ast::Attr::cast) {
         let path = attrs::path_of(&attr);
         let Some(kind) = path
             .first()
@@ -273,30 +420,59 @@ fn blanket_expect(cx: &mut Findings<'_>, root: &SyntaxNode) {
         else {
             continue;
         };
+        if attr_explained(&attr) {
+            continue;
+        }
+        let lints = lints_with_notes(&attr);
+        let open: Vec<&str> = lints
+            .iter()
+            .filter(|(_, explained)| !explained)
+            .map(|(lint, _)| lint.as_str())
+            .collect();
+        if !lints.is_empty() && open.is_empty() {
+            continue;
+        }
         if attr.excl_token().is_some() {
+            let at_root = is_crate_root(file.path())
+                && attr.syntax().parent().map(|node| node.kind()) == Some(SyntaxKind::SOURCE_FILE);
+            let fix = if at_root {
+                "set it in the `[lints]` table of `Cargo.toml` with a comment giving the reason"
+                    .to_owned()
+            } else {
+                format!("put {narrow} on the one item that needs it")
+            };
             cx.at(
                 start(attr.syntax()),
                 "blanket-expect",
-                format!("`#![{kind}(..)]` silences a lint for a whole module; put `#[expect(<lint>, reason = \"..\")]` on the one item that needs it"),
+                format!(
+                    "`#![{kind}(..)]` silences {} for a whole module; {fix}",
+                    named_lints(&open)
+                ),
             );
             continue;
         }
-        if let Some(group) = lint_names(&attr)
-            .into_iter()
-            .find(|lint| LINT_GROUPS.contains(&lint.as_str()))
-        {
+        if let Some(group) = open.iter().find(|lint| LINT_GROUPS.contains(lint)) {
             cx.at(
                 start(attr.syntax()),
                 "blanket-expect",
-                format!("`{group}` is a lint group and hides unrelated findings; name the one lint in `#[expect(<lint>, reason = \"..\")]`"),
+                format!("`{group}` is a lint group and hides unrelated findings; name the one lint in {narrow}"),
             );
         }
     }
 }
 
+/// `_v4` and `_v6` name address families, not versions of one thing.
+const ADDRESS_FAMILY_SUFFIXES: [&str; 2] = ["_v4", "_v6"];
+
 /// The name without its version suffix, `None` when it has none.
 fn version_stem(name: &str) -> Option<&str> {
     let lower = name.to_ascii_lowercase();
+    if ADDRESS_FAMILY_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+    {
+        return None;
+    }
     let numbered = lower.rsplit_once("_v").filter(|(stem, digits)| {
         !stem.is_empty() && !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
     });

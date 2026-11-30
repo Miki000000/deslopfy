@@ -256,7 +256,7 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "deferral-phrase",
         Tier::Default,
-        "wording that announces unfinished work (a stub or placeholder note); finish it or delete it",
+        "wording that announces unfinished work (a stub or placeholder note, \"in production you would\", \"omitted for brevity\"); finish it or delete it",
         "wording that announces unfinished work leaves a gap nobody tracks",
         "finish it or delete it",
     )
@@ -272,14 +272,14 @@ pub const RULES: [RuleInfo; 44] = [
     rule(
         "blanket-expect",
         Tier::Default,
-        "`#![allow]` or an allow/expect of a whole lint group; use `#[expect(lint, reason = ..)]` on the item",
+        "`#![allow]` or an allow/expect of a whole lint group with no comment saying why; narrow it to the one lint on the item (`#[expect]` from Rust 1.81, else `#[allow]` with a comment)",
         "a blanket allow silences lints far beyond the code that needs it",
-        "use `#[expect(lint, reason = ..)]` on the item",
+        "name the one lint on the item with `#[expect(lint, reason = ..)]`, or `#[allow(lint)]` with a comment when the MSRV is below 1.81; a crate-wide lint belongs in `[lints]` of `Cargo.toml`",
     ),
     rule(
         "version-suffix-ident",
         Tier::Default,
-        "`foo_v2`/`foo_old` defined beside `foo`; keep one version",
+        "`foo_v2`/`foo_old` defined beside `foo`; keep one version (`_v4`/`_v6` are address families, not versions)",
         "two versions side by side leave callers guessing which is live",
         "keep one version",
     ),
