@@ -268,7 +268,7 @@ fn silence_check_panics() {
                 .location()
                 .map(|place| format!("{}:{}", place.file(), place.line()));
             PANIC_AT.with(|slot| *slot.borrow_mut() = at);
-            if std::env::var_os("RUST_BACKTRACE").is_some() {
+            if std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0") {
                 previous(panic_info);
             }
         }));

@@ -397,16 +397,17 @@ fn string_value(expr: &ast::Expr) -> Option<String> {
 
 fn hardcoded_secrets(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[String]) {
     for node in root.descendants() {
-        let Some((name, value)) = named_value(&node) else {
+        let Some((ident, value)) = named_value(&node) else {
             continue;
         };
+        let name = ident.text().to_string();
         if names_secret(&name.to_ascii_lowercase(), Holds::Text, extra_words)
             && !names_a_label(&name.to_ascii_lowercase())
             && secret_literal(&value).is_some_and(|text| looks_like_value(&text))
             && !cx.in_test(&node)
         {
             cx.at(
-                start(&node),
+                start(&ident),
                 HARDCODED_RULE,
                 format!(
                     "`{name}` is given a literal secret, which ships in the binary and stays in the repository's history; read it from the environment or a secret store"
@@ -416,22 +417,22 @@ fn hardcoded_secrets(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[St
     }
 }
 
-/// A `const`, `static`, `let` or struct-literal field and what it is given.
-fn named_value(node: &SyntaxNode) -> Option<(String, ast::Expr)> {
+/// The name of a `const`, `static`, `let` or struct-literal field and what it is given.
+fn named_value(node: &SyntaxNode) -> Option<(SyntaxNode, ast::Expr)> {
     if let Some(item) = ast::Const::cast(node.clone()) {
-        return Some((item.name()?.text().to_owned(), item.body()?));
+        return Some((item.name()?.syntax().clone(), item.body()?));
     }
     if let Some(item) = ast::Static::cast(node.clone()) {
-        return Some((item.name()?.text().to_owned(), item.body()?));
+        return Some((item.name()?.syntax().clone(), item.body()?));
     }
     if let Some(stmt) = ast::LetStmt::cast(node.clone()) {
         let ast::Pat::IdentPat(pat) = stmt.pat()? else {
             return None;
         };
-        return Some((pat.name()?.text().to_owned(), stmt.initializer()?));
+        return Some((pat.name()?.syntax().clone(), stmt.initializer()?));
     }
     let field = ast::RecordExprField::cast(node.clone())?;
-    Some((field.field_name()?.text().to_owned(), field.expr()?))
+    Some((field.field_name()?.syntax().clone(), field.expr()?))
 }
 
 /// The literal behind `"x"`, `"x".to_string()`, `"x".into()` and `String::from("x")`.

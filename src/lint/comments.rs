@@ -314,8 +314,8 @@ fn prose_words(text: &str) -> Vec<String> {
 }
 
 fn all_covered(prose: &str, known: &HashSet<String>) -> bool {
-    let words = prose_words(prose);
-    !words.is_empty() && words.iter().all(|word| known.contains(word))
+    prose.chars().any(char::is_alphanumeric)
+        && prose_words(prose).iter().all(|word| known.contains(word))
 }
 
 /// `/* wanter = */ false` and `/*name:*/ true` name an argument, which is what `bool-literal-arg`
@@ -390,11 +390,6 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     let (Some(head), Some(tail)) = (group.first(), group.last()) else {
         return;
     };
-    if is_argument_name(head)
-        || (head.prev == Some(SyntaxKind::L_CURLY) && tail.next == Some(SyntaxKind::R_CURLY))
-    {
-        return;
-    }
     let body = group
         .iter()
         .map(|comment| comment.text.as_str())
@@ -406,6 +401,11 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
             "commented-out-code",
             "commented-out code rots and git already keeps it; delete it".into(),
         );
+        return;
+    }
+    if is_argument_name(head)
+        || (head.prev == Some(SyntaxKind::L_CURLY) && tail.next == Some(SyntaxKind::R_CURLY))
+    {
         return;
     }
     let code = if head.trailing {
@@ -424,7 +424,7 @@ fn check_group(cx: &mut Findings<'_>, group: &[PlainComment], extra_why: &[Strin
     )
     .into_iter()
     .collect();
-    if has_code && all_covered(&body, &known) {
+    if has_code && !prose_words(&body).is_empty() && all_covered(&body, &known) {
         cx.diag(
             head.line,
             "redundant-comment",

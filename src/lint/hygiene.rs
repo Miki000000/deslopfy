@@ -349,7 +349,7 @@ fn attr_explained(attr: &ast::Attr) -> bool {
     [above, trailing]
         .into_iter()
         .flatten()
-        .any(|tok| tok.kind() == SyntaxKind::COMMENT)
+        .any(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
 }
 
 /// Lints in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`), with whether

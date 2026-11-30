@@ -94,7 +94,7 @@ mod tests {
     const SHORT_NAME: &str = "pub fn first() {\n    // TODO: finish it\n}\n";
 
     #[test]
-    fn a_logged_fallback_gets_its_own_message_and_a_silent_one_the_trace_message() {
+    fn a_silent_fallback_is_reported_and_one_that_uses_the_error_is_not() {
         let project = Project::new(
             "default_messages",
             &[(
@@ -109,14 +109,14 @@ mod tests {
             .lines()
             .filter(|line| line.contains("[result-to-default]"))
             .collect();
-        assert_eq!(lines.len(), 2, "both found: {text}");
+        assert_eq!(lines.len(), 1, "only the silent one: {text}");
         assert!(
             lines.iter().any(|line| line.contains("with no trace")),
             "silent: {text}"
         );
         assert!(
-            lines.iter().any(|line| line.contains("error is logged")),
-            "logged: {text}"
+            lines.iter().all(|line| line.contains("src/lib.rs:1:")),
+            "the fallback that prints its error is not a made-up default: {text}"
         );
     }
 

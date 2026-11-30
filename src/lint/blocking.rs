@@ -516,8 +516,6 @@ fn classify(node: &SyntaxNode, walk: &Walk<'_>) -> Option<(Finding, usize)> {
     ))
 }
 
-/// Whether a probe method reads the filesystem: `metadata` also names gRPC and HTTP metadata, and
-/// `is_dir` on a `Metadata` or `FileType` value reads memory.
 /// The crate functions a call may mean; an associated function of a type the crate does not own
 /// (`reqwest::Client::new`) is not looked up by its type's bare name.
 fn crate_call_keys(path: &ast::Path, walk: &Walk<'_>) -> Vec<FnKey> {
@@ -531,6 +529,8 @@ fn crate_call_keys(path: &ast::Path, walk: &Walk<'_>) -> Vec<FnKey> {
     keys
 }
 
+/// Whether a probe method reads the filesystem: `metadata` also names gRPC and HTTP metadata, and
+/// `is_dir` on a `Metadata` or `FileType` value reads memory.
 fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
     let Some(receiver) = call.receiver() else {
         return true;
@@ -540,8 +540,7 @@ fn probes_filesystem(call: &ast::MethodCallExpr, name: &str) -> bool {
     }
     if META_READS.contains(&name) {
         return !single_name(&receiver).is_some_and(|binding| {
-            declared_type(&binding, call.syntax())
-                .is_some_and(|ty| ty.contains("Metadata") || ty.contains("FileType"))
+            declared_with(&binding, call.syntax(), &["Metadata", "FileType"])
         });
     }
     true
@@ -568,7 +567,7 @@ fn is_path_like(expr: &ast::Expr, at: &SyntaxNode) -> bool {
     }
     if let Some(name) = single_name(expr) {
         return names_a_path(&name)
-            || declared_type(&name, at).is_some_and(|ty| ty.contains("Path"))
+            || declared_with(&name, at, &["Path"])
             || flow::init_before(&name, at).is_some_and(|init| builds_a_path(&init));
     }
     builds_a_path(expr)
@@ -597,31 +596,12 @@ fn builds_a_path(expr: &ast::Expr) -> bool {
     })
 }
 
-/// The written type of the nearest `let` or parameter that binds `name`.
-fn declared_type(name: &str, at: &SyntaxNode) -> Option<String> {
-    let at_start = at.text_range().start();
-    let named = |pat: Option<ast::Pat>| {
-        matches!(pat, Some(ast::Pat::IdentPat(ident))
-            if ident.name().is_some_and(|bound| bound.text() == name))
-    };
-    at.ancestors().find_map(|scope| {
-        if let Some(list) = ast::StmtList::cast(scope.clone()) {
-            let binding = list
-                .statements()
-                .filter_map(|stmt| match stmt {
-                    ast::Stmt::LetStmt(binding) => Some(binding),
-                    ast::Stmt::ExprStmt(_) | ast::Stmt::Item(_) => None,
-                })
-                .filter(|binding| binding.syntax().text_range().end() <= at_start)
-                .filter(|binding| named(binding.pat()))
-                .last()?;
-            return binding.ty().map(|ty| ty.syntax().text().to_string());
-        }
-        let param = ast::Fn::cast(scope)?
-            .param_list()?
-            .params()
-            .find(|param| named(param.pat()))?;
-        param.ty().map(|ty| ty.syntax().text().to_string())
+/// Whether the nearest typed `let` or parameter that binds `name` is declared with a type
+/// naming one of `words`.
+fn declared_with(name: &str, at: &SyntaxNode, words: &[&str]) -> bool {
+    flow::declared_type(name, at).is_some_and(|ty| {
+        let written = ty.syntax().text().to_string();
+        words.iter().any(|word| written.contains(word))
     })
 }
 
