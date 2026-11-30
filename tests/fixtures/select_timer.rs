@@ -220,6 +220,27 @@ async fn timer_with_one_other_arm_staying(mut rx: Receiver, mut shutdown: Receiv
     }
 }
 
+async fn timer_with_notification_arms(handle: Handle, token: Token) {
+    loop {
+        tokio::select! {
+            () = sleep(POLL) => {}
+            () = handle.sync_requested() => {}
+            _ = token.cancelled() => {}
+            _ = interrupt() => {}
+        }
+    }
+}
+
+async fn timer_with_stream_beside_notification(mut rx: Receiver, handle: Handle) {
+    loop {
+        tokio::select! {
+            () = sleep(POLL) => {} //~ select-timer-reset
+            Some(msg) = rx.recv() => handle_msg(msg),
+            () = handle.sync_requested() => {}
+        }
+    }
+}
+
 //@ file: src/clock.rs
 fn next_deadline() -> Instant {
     Instant::now() + DELAY
