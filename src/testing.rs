@@ -332,6 +332,40 @@ pub fn check_fixtures_with(
     checks: &[Box<dyn Check>],
     explanations: Explanations,
 ) -> Vec<String> {
+    verify(dir, checks, &own_rules(checks), explanations)
+}
+
+/// [`check_fixtures`] with the built-in rules running next to `checks`.
+///
+/// For testing a check whose [`Check::exempts`] changes what a built-in rule reports. Only the
+/// rules of `checks` need a failing and a clean case; the built-in ones are not the project's to
+/// prove.
+#[must_use]
+pub fn check_fixtures_with_builtin(
+    dir: &Path,
+    checks: Vec<Box<dyn Check>>,
+    explanations: Explanations,
+) -> Vec<String> {
+    let own = own_rules(&checks);
+    let all: Vec<Box<dyn Check>> = std::iter::once(lint::builtin()).chain(checks).collect();
+    verify(dir, &all, &own, explanations)
+}
+
+fn own_rules(checks: &[Box<dyn Check>]) -> Vec<&'static str> {
+    checks
+        .iter()
+        .flat_map(|check| check.rules())
+        .map(|spec| spec.name)
+        .collect()
+}
+
+/// Runs the fixtures against `checks`; `own` are the rules that must also have both cases.
+fn verify(
+    dir: &Path,
+    checks: &[Box<dyn Check>],
+    own: &[&str],
+    explanations: Explanations,
+) -> Vec<String> {
     let fixtures = match read_fixtures(dir) {
         Ok(fixtures) if fixtures.is_empty() => {
             return vec![format!("no fixtures found in {}", dir.display())];
@@ -347,7 +381,7 @@ pub fn check_fixtures_with(
         Ok(infos) => infos,
         Err(error) => return vec![error.to_string()],
     };
-    for spec in &infos {
+    for spec in infos.iter().filter(|spec| own.contains(&spec.name)) {
         let missing = spec.missing_explanation();
         if explanations == Explanations::Required && !missing.is_empty() {
             problems.push(format!(
@@ -372,7 +406,7 @@ pub fn check_fixtures_with(
 #[cfg(test)]
 mod tests {
     use super::{parse_fixture, run_fixture};
-    use crate::check::{Check, SourceFile};
+    use crate::check::{Check, Finding, SourceFile};
     use crate::lint::Findings;
     use crate::rules::{RuleInfo, Tier};
 
@@ -474,6 +508,85 @@ mod tests {
                 .iter()
                 .any(|problem| problem.contains("(src/lib.rs:1): missing todo-marker")),
             "a wrong expectation without `//@ file:` is reported: {problems:?}"
+        );
+    }
+
+    static CORE: [RuleInfo; 1] = [RuleInfo::new("core-probe", Tier::Core, "s", "w", "f")];
+
+    /// Reports each of `rules` on the first token and exempts what `when` accepts.
+    struct Exempting {
+        rules: &'static [RuleInfo],
+        when: fn(&Finding) -> bool,
+    }
+
+    impl Check for Exempting {
+        fn rules(&self) -> &'static [RuleInfo] {
+            self.rules
+        }
+
+        fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+            for spec in self.rules {
+                if let Some(first) = file.tree().first_token() {
+                    out.report(&first, spec.name, "x");
+                }
+            }
+        }
+
+        fn exempts(&self, _file: &SourceFile<'_>, finding: &Finding) -> bool {
+            (self.when)(finding)
+        }
+    }
+
+    fn exempting(
+        source: &str,
+        rules: &'static [RuleInfo],
+        when: fn(&Finding) -> bool,
+    ) -> Vec<String> {
+        let fixture = parse_fixture("exempt.rs".to_owned(), source);
+        let check: Box<dyn Check> = Box::new(Exempting { rules, when });
+        run_fixture(&fixture, &[crate::lint::builtin(), check])
+    }
+
+    #[test]
+    fn an_exempted_finding_does_not_exist() {
+        let problems = exempting(
+            "//@ rules: probe-rule\npub fn first() {}\n",
+            &GOOD,
+            |finding| finding.rule() == "probe-rule",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn an_allow_on_an_exempted_finding_is_reported_as_useless() {
+        let problems = exempting(
+            "//@ rules: probe-rule, lint-allow\npub fn first() {} // lint-allow(probe-rule): exempt anyway here //~ lint-allow\n",
+            &GOOD,
+            |_| true,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn core_findings_are_never_offered_for_exemption() {
+        let problems = exempting(
+            "//@ rules: core-probe\npub fn first() {} //~ core-probe\n",
+            &CORE,
+            |_| true,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_panic_in_the_hook_names_the_rules_and_the_file() {
+        let problems = exempting("//@ rules: probe-rule\npub fn first() {}\n", &GOOD, |_| {
+            panic!("hook boom")
+        });
+        assert!(
+            problems.iter().any(|problem| problem.contains("probe-rule")
+                && problem.contains("src/lib.rs")
+                && problem.contains("hook boom")),
+            "{problems:?}"
         );
     }
 }

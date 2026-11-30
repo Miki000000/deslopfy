@@ -20,7 +20,7 @@ mod rules;
 pub mod testing;
 mod workspace;
 
-pub use check::{Check, MacroArms, SourceFile};
+pub use check::{Check, Finding, MacroArms, SourceFile};
 pub use error::Error;
 pub use lint::{CrateFacts, Findings, Offset, Uses, attrs, builtin, flow};
 pub use ra_ap_syntax as syntax;

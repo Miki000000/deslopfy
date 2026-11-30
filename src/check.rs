@@ -1,7 +1,7 @@
 //! The extension point: every rule, built in or not, is a [`Check`], so there is one way to write
 //! a rule and the project's own rules cannot drift from what users can write.
 
-use ra_ap_syntax::SyntaxNode;
+use ra_ap_syntax::{SyntaxNode, SyntaxToken, TextSize};
 
 use crate::config::Options;
 use crate::lint::{CrateFacts, FileFacts, Findings, Project, SourceRef, Uses};
@@ -27,6 +27,42 @@ pub trait Check: Sync {
     /// metavariables (`$x`) become plain names.
     fn macro_arms(&self) -> MacroArms {
         MacroArms::Skip
+    }
+
+    /// Whether `finding`, reported by any check on `file`, is expected here and so is no finding.
+    /// This is how a project says what only it knows (its own types whose failures are normal)
+    /// without the core carrying exemptions. Asked before `lint-allow` is applied, so an allow
+    /// on an exempted line suppresses nothing and is reported; never asked for core-tier rules
+    /// or `lint-allow`, whose only escape is a per-line allow. `file` is the view the finding
+    /// was reported in, the same as [`Check::check`] saw.
+    fn exempts(&self, _file: &SourceFile<'_>, _finding: &Finding) -> bool {
+        false
+    }
+}
+
+/// A finding as [`Check::exempts`] sees it: the rule and where, in the tree of the view it was
+/// reported in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finding {
+    rule: &'static str,
+    at: TextSize,
+}
+
+impl Finding {
+    pub(crate) const fn new(rule: &'static str, at: TextSize) -> Self {
+        Self { rule, at }
+    }
+
+    /// The rule that reported it.
+    #[must_use]
+    pub const fn rule(&self) -> &'static str {
+        self.rule
+    }
+
+    /// The token at the reported position, to walk up from through its parents.
+    #[must_use]
+    pub fn token(&self, file: &SourceFile<'_>) -> Option<SyntaxToken> {
+        file.tree().token_at_offset(self.at).right_biased()
     }
 }
 

@@ -10,10 +10,10 @@ use std::sync::Once;
 use ra_ap_syntax::ast::{self, AstNode as _};
 use ra_ap_syntax::{Edition, Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
-use crate::check::{Check, MacroArms, SourceFile};
+use crate::check::{Check, Finding, MacroArms, SourceFile};
 use crate::config::Config;
 use crate::error::Error;
-use crate::rules::{RULES, RuleInfo, is_builtin};
+use crate::rules::{RULES, RuleInfo, Tier, is_builtin};
 
 pub mod attrs;
 mod blocking;
@@ -212,6 +212,7 @@ pub fn lint_file(
     for check in checks {
         run_check(check.as_ref(), file, &mut findings)?;
     }
+    apply_exemptions(file, checks, &mut findings)?;
     let arm_readers: Vec<&dyn Check> = checks
         .iter()
         .map(AsRef::as_ref)
@@ -230,6 +231,7 @@ pub fn lint_file(
                 for check in &arm_readers {
                     run_check(*check, &view, &mut findings)?;
                 }
+                apply_exemptions(&view, checks, &mut findings)?;
                 findings.remap = None;
             }
         }
@@ -273,18 +275,57 @@ fn silence_check_panics() {
     });
 }
 
-/// One check on one file; a panic becomes an error naming the check's rules and the file
-/// instead of ending the run with an unexplained exit code.
+/// Exemptions of the findings the checks just reported on `view`, which must be the view they
+/// reported in. Core-tier rules and `lint-allow` are never asked about: their only escape is a
+/// per-line allow.
+fn apply_exemptions(
+    view: &SourceFile<'_>,
+    checks: &[Box<dyn Check>],
+    findings: &mut Findings<'_>,
+) -> Result<(), Error> {
+    let mut exempted = BTreeSet::new();
+    for (index, finding) in std::mem::take(&mut findings.pending) {
+        let core = findings
+            .rules
+            .find(finding.rule())
+            .is_some_and(|spec| matches!(spec.tier, Tier::Core));
+        if core || finding.rule() == LINT_ALLOW {
+            continue;
+        }
+        for check in checks {
+            if guarded(check.as_ref(), view, || check.exempts(view, &finding))? {
+                let _ = exempted.insert(index);
+                break;
+            }
+        }
+    }
+    let mut index = 0;
+    findings.diags.retain(|_| {
+        let keep = !exempted.contains(&index);
+        index += 1;
+        keep
+    });
+    Ok(())
+}
+
 fn run_check(
     check: &dyn Check,
     file: &SourceFile<'_>,
     findings: &mut Findings<'_>,
 ) -> Result<(), Error> {
+    guarded(check, file, || check.check(file, findings))
+}
+
+/// Runs `run`, one call of `check` on `file`; a panic becomes an error naming the check's rules
+/// and the file instead of ending the run with an unexplained exit code.
+fn guarded<T>(
+    check: &dyn Check,
+    file: &SourceFile<'_>,
+    run: impl FnOnce() -> T,
+) -> Result<T, Error> {
     silence_check_panics();
     CHECKS_RUNNING.with(|running| running.set(running.get() + 1));
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        check.check(file, findings);
-    }));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
     CHECKS_RUNNING.with(|running| running.set(running.get().saturating_sub(1)));
     ran.map_err(|panicked| {
         let names: Vec<&str> = check.rules().iter().map(|spec| spec.name).collect();
@@ -433,6 +474,9 @@ pub struct Findings<'a> {
     remap: Option<macros::OffsetMap>,
     /// Rules reported that no check declares, so nothing could switch them off or allow them.
     undeclared: Vec<&'static str>,
+    /// Where each finding of the current view was reported, by index in `diags`, for
+    /// [`Check::exempts`]; emptied after every view since the offsets belong to its tree.
+    pending: Vec<(usize, Finding)>,
 }
 
 impl<'a> Findings<'a> {
@@ -449,6 +493,7 @@ impl<'a> Findings<'a> {
             rules,
             remap: None,
             undeclared: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -517,6 +562,10 @@ impl<'a> Findings<'a> {
         if rule != LINT_ALLOW && self.rules.find(rule).is_none() {
             self.undeclared.push(rule);
             return;
+        }
+        if let Ok(at) = u32::try_from(offset) {
+            self.pending
+                .push((self.diags.len(), Finding::new(rule, TextSize::from(at))));
         }
         // clamped, since an offset past the end would name a line the file does not have
         let offset = self

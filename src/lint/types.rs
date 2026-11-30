@@ -110,6 +110,18 @@ fn lookup(name: &str, at: &SyntaxNode) -> Bound {
     Bound::Unbound
 }
 
+/// The type written for the nearest binding of the lone `name` seen from `at`.
+///
+/// A parameter, or a `let` with an annotation. `None` when it has none, or when a pattern we
+/// cannot read rebinds it, so a caller never gets the type of an earlier, shadowed binding.
+#[must_use]
+pub fn declared_type(name: &str, at: &SyntaxNode) -> Option<ast::Type> {
+    match lookup(name, at) {
+        Bound::Let { ty, .. } | Bound::Param(ty) => ty,
+        Bound::Opaque | Bound::Unbound => None,
+    }
+}
+
 /// One layer off a constructor call (`.await`, parentheses, `?`, `.unwrap()`, `.expect(..)`);
 /// the last two say the `Result`/`Option` was unwrapped.
 fn unwrap_step(expr: &ast::Expr, unwrapped: &mut bool) -> Option<ast::Expr> {

@@ -4,6 +4,8 @@
 use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
+pub use super::types::declared_type;
+
 /// The initializer of the nearest `let name = …;` before `path`, when `path` is a lone name.
 /// Only earlier `let`s count, so each hop moves backwards and the walk always ends.
 #[must_use]
