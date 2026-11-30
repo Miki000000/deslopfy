@@ -44,8 +44,8 @@ fn identity_is_not_a_default(text: String, p: PathBuf, path: PathBuf, other: Pat
 }
 
 fn logged(path: &Path) {
-    let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() }); //~ result-to-default: error is logged
-    let b = fs::read(path).map_or_else(|err| { eprintln!("{}", err); 0 }, |bytes| bytes.len()); //~ result-to-default
+    let a = fs::read(path).unwrap_or_else(|e| { warn!("read failed: {e}"); Vec::new() });
+    let b = fs::read(path).map_or_else(|err| { eprintln!("{}", err); 0 }, |bytes| bytes.len());
 }
 
 fn builders() {
@@ -154,8 +154,8 @@ impl Tokens {
 fn conversions(s: &str, text: &str, tokens: Tokens) {
     let port = s.parse::<u16>().unwrap_or(8080); //~ result-to-default: `parse`
     let trimmed = s.trim().parse::<u16>().map(|p| p + 1).unwrap_or(0); //~ result-to-default
-    let home = env::var("HOME").unwrap_or_default(); //~ result-to-default: `var`
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into()); //~ result-to-default
+    let home = env::var("HOME").unwrap_or_default();
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
     let byte = u8::from_str_radix(s, 16).unwrap_or(0); //~ result-to-default: `from_str_radix`
     let addr = Ipv4Addr::from_str(s).unwrap_or(Ipv4Addr::LOCALHOST); //~ result-to-default
     let json: Settings = serde_json::from_str(text).unwrap_or_default(); //~ result-to-default
@@ -226,4 +226,41 @@ fn lookups(map: HashMap<String, u8>, store: Store, key: &str) {
     let other = local.get(key).map(|v| *v).unwrap_or(0);
     let stored = store.get(key).unwrap_or(0); //~ result-to-default
     let port: u16 = env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(80); //~ result-to-default: `var`
+}
+
+//@ file: src/uses_error.rs
+use std::fs;
+
+fn handled(path: &Path) {
+    let a = fs::read(path).unwrap_or_else(syn::Error::into_compile_error);
+    let b = fs::read(path).unwrap_or_else(|err| { err.to_compile_error() });
+    let c = fs::read(path).unwrap_or_else(|body| body.map_err(wrap));
+    let d = fs::read(path).map_or_else(|err| err.kind(), |bytes| bytes.len());
+    let e = fs::read(path).ok().unwrap_or_else(Vec::new); //~ result-to-default
+    let f = fs::read(path).unwrap_or_else(|_| Vec::new()); //~ result-to-default
+    let g = fs::read(path).ok().unwrap_or_else(|_unused| Vec::new()); //~ result-to-default
+    let h = fs::read(path).map_or_else(|_| 0, |bytes| bytes.len()); //~ result-to-default
+}
+
+//@ file: src/from_str.rs
+struct Level;
+
+impl Level {
+    fn from_str(s: &str) -> Option<Self> { None }
+}
+
+fn levels(s: &str) {
+    let own = Level::from_str(s).unwrap_or(Level);
+    let addr = Ipv4Addr::from_str(s).unwrap_or(Ipv4Addr::LOCALHOST); //~ result-to-default
+}
+
+//@ file: src/env_vars.rs
+use std::env;
+
+fn vars() {
+    let host = env::var("PGHOST").ok().unwrap_or_else(|| default_host(port));
+    let home = env::var("HOME").unwrap_or_default();
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+    let port: u16 = env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(80); //~ result-to-default: `var`
+    let level: u8 = env::var("LEVEL").ok().and_then(|v| u8::from_str(&v).ok()).unwrap_or(1); //~ result-to-default
 }

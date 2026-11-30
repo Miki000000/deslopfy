@@ -61,15 +61,22 @@ const STD_METHOD_NAMES: [&str; 14] = [
     "get", "get_mut", "first", "last", "pop", "find", "next", "peek", "take", "remove", "position",
     "max", "min", "entry",
 ];
-/// Names that return a `Result` wherever they come from, so a same-named method of this crate
-/// with the same arity cannot excuse them: the collision is exactly what this list is for.
-const FALLIBLE: [&str; 14] = [
+/// Channel operations: they fail only when the other end is gone, so a crate method of the same
+/// name and arity says nothing about them.
+const CHANNEL_CALLS: [&str; 6] = [
     "send",
     "try_send",
     "send_timeout",
     "recv",
     "try_recv",
     "recv_timeout",
+];
+/// The channel sends whose `Result` `let _ = tx.send(..)` drops by idiom, reported only on request.
+const CHANNEL_SENDS: [&str; 2] = ["send", "try_send"];
+/// Arity of [`CHANNEL_SENDS`], to ask the crate whether its own `send` returns a `Result`.
+const CHANNEL_SEND_ARITY: usize = 1;
+/// Methods of std writers and files that return a `Result` wherever they come from.
+const WRITERS: [&str; 8] = [
     "write",
     "write_all",
     "write_fmt",
@@ -79,32 +86,54 @@ const FALLIBLE: [&str; 14] = [
     "sync_data",
     "set_len",
 ];
-/// External calls whose value is not a `Result`, or is one nobody needs, so dropping it is fine.
-const INFALLIBLE: [&str; 12] = [
-    "remove",
-    "insert",
-    "take",
-    "replace",
-    "pop",
-    "swap_remove",
-    "spawn",
-    "unwrap",
-    "expect",
-    "unwrap_or",
-    "unwrap_or_else",
-    "unwrap_or_default",
+/// Std trait methods whose value is never the `Result` of a fallible call, even when the crate
+/// has a function of that name.
+const NEVER_RESULT: [&str; 5] = ["clone", "from", "into", "as_ref", "to_owned"];
+/// Logging macros: an error branch that calls one has noticed the failure.
+const LOG_MACROS: [&str; 7] = [
+    "error", "warn", "info", "debug", "trace", "eprintln", "eprint",
 ];
+
+/// Whether channel sends are reported by `drop-call-result` (the `channel-sends` option).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelSends {
+    Reported,
+    Ignored,
+}
+
+/// Names that return a `Result` wherever they come from, so a same-named method of this crate
+/// with the same arity cannot excuse them. `RwLock::write()` takes no argument, so `write`
+/// counts only with one.
+fn is_fallible_name(name: &str, arity: usize) -> bool {
+    let writer = WRITERS.contains(&name) && (name != "write" || arity > 0);
+    writer || CHANNEL_CALLS.contains(&name)
+}
+
+/// A send that `drop-call-result` leaves alone: `let _ = tx.send(..)` is how tokio code says
+/// the receiver may be gone, unless the crate's own `send` returns a `Result`.
+fn is_quiet_send(name: &str, sends: ChannelSends, facts: &CrateFacts) -> bool {
+    sends == ChannelSends::Ignored
+        && CHANNEL_SENDS.contains(&name)
+        && facts.every_method_returns_result(name, CHANNEL_SEND_ARITY) != Some(true)
+}
 
 pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
     let (root, uses) = (file.tree(), file.uses());
+    let sends = if file.options().report_channel_sends {
+        ChannelSends::Reported
+    } else {
+        ChannelSends::Ignored
+    };
     swallowed_errors(cx, root, uses);
+    log_without_cause(cx, root);
     if let Some(facts) = file.file_facts().facts {
-        dropped_results(cx, root, uses, facts);
+        dropped_results(cx, root, uses, facts, sends);
         if !is_bench_or_build_script(file.path()) {
             results_to_default(cx, root, uses, facts);
             matched_defaults(cx, root, uses, facts);
             error_to_none(cx, root, uses, facts);
         }
+        if_let_ok_without_else(cx, root, uses, facts);
     }
 }
 
@@ -120,15 +149,13 @@ fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
 }
 
-/// `drop(x)` is judged by every criterion; `let _x = x` by the first two only, since a name
-/// with an underscore is how RAII guards (`let _guard = span.enter()`) are written.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Position {
-    DropArg,
-    UnderscoreLet,
-}
-
-fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &CrateFacts) {
+fn dropped_results(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: &CrateFacts,
+    sends: ChannelSends,
+) {
     for call in root.descendants().filter_map(ast::CallExpr::cast) {
         let args: Vec<ast::Expr> = call
             .arg_list()
@@ -145,7 +172,7 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
         } else {
             Some(value)
         };
-        let name = judged.and_then(|expr| fallible_name(&expr, Position::DropArg, uses, facts));
+        let name = judged.and_then(|expr| fallible_name(&expr, sends, uses, facts));
         if let Some(name) = name {
             cx.at(
                 start(call.syntax()),
@@ -154,7 +181,19 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
             );
         }
     }
-    dropped_ok_statements(cx, root, uses, facts);
+    dropped_ok_statements(cx, root, uses, facts, sends);
+    dropped_underscore_lets(cx, root, uses, facts, sends);
+}
+
+/// `let _ = call` and `let _x = call`; an explicit type that is not a `Result` says the call is
+/// not one (`let _: Router = one.merge(two)`).
+fn dropped_underscore_lets(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: &CrateFacts,
+    sends: ChannelSends,
+) {
     for binding in root.descendants().filter_map(ast::LetStmt::cast) {
         let pat = binding.pat();
         let underscored = if let Some(ast::Pat::IdentPat(ident)) = &pat {
@@ -164,10 +203,13 @@ fn dropped_results(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts:
         } else {
             matches!(pat, Some(ast::Pat::WildcardPat(_)))
         };
+        if !underscored || binding.ty().is_some_and(|ty| !is_result_type(&ty)) {
+            continue;
+        }
         let name = binding
             .initializer()
-            .and_then(|init| fallible_name(&init, Position::UnderscoreLet, uses, facts));
-        if underscored && let Some(name) = name {
+            .and_then(|init| fallible_name(&init, sends, uses, facts));
+        if let Some(name) = name {
             cx.at(
                 start(binding.syntax()),
                 DROP_RULE,
@@ -182,6 +224,7 @@ fn dropped_ok_statements(
     root: &SyntaxNode,
     uses: &Uses,
     facts: &CrateFacts,
+    sends: ChannelSends,
 ) {
     for stmt in root.descendants().filter_map(ast::ExprStmt::cast) {
         let Some(ast::Expr::MethodCallExpr(call)) = stmt.expr().map(peel) else {
@@ -190,7 +233,7 @@ fn dropped_ok_statements(
         let handles_error = call
             .name_ref()
             .is_some_and(|name| name.text() == "unwrap_or_else")
-            && (diverges(&call, uses, facts) || logs_its_error(&call));
+            && (diverges(&call, uses, facts) || uses_error(&call));
         if !handles_error
             && call
                 .name_ref()
@@ -198,6 +241,7 @@ fn dropped_ok_statements(
             && let Some(source) = call
                 .receiver()
                 .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Counts))
+            && !is_quiet_send(&source, sends, facts)
         {
             cx.at(
                 start(call.syntax()),
@@ -266,101 +310,99 @@ fn arg_count(args: Option<ast::ArgList>) -> usize {
     args.map_or(0, |list| list.args().count())
 }
 
-/// The name of the call in `expr` if it is expected to return a `Result` that is being lost.
+/// The name of the call in `expr` if it is known to return a `Result` that is being lost: a
+/// library call of the std table, a name in [`is_fallible_name`], a `collect` into a `Result`, or
+/// a crate function whose every definition of that name and arity declares one.
 fn fallible_name(
     expr: &ast::Expr,
-    position: Position,
+    sends: ChannelSends,
     uses: &Uses,
     facts: &CrateFacts,
 ) -> Option<String> {
     let expr = peel(expr.clone());
-    let (name, known) = if let ast::Expr::MethodCallExpr(call) = &expr {
-        let name = call.name_ref()?.text().to_owned();
-        if name == "collect" && !collects_into_result(call) {
-            return None;
-        }
-        let std_parse = name == "parse" && call.generic_arg_list().is_some();
-        if starts_in_thread_builder(&expr, uses) || std_parse {
-            return Some(name);
-        }
-        let arity = arg_count(call.arg_list());
-        let known = facts
-            .method_returns
-            .get(&(name.clone(), arity))
-            .copied()
-            .filter(|_| !shadowed_by_std(call, &name, uses, facts));
-        (name, known)
-    } else if let ast::Expr::CallExpr(call) = &expr {
-        match called_function(call, uses, facts)? {
-            Called::Library(name) => return Some(name),
-            Called::Other(name, known) => (name, known),
-        }
-    } else {
+    if let ast::Expr::CallExpr(call) = &expr {
+        return fallible_call(call, uses, facts);
+    }
+    let ast::Expr::MethodCallExpr(call) = &expr else {
         return None;
     };
-    if FALLIBLE.contains(&name.as_str()) {
+    let name = call.name_ref()?.text().to_owned();
+    if NEVER_RESULT.contains(&name.as_str()) {
+        return None;
+    }
+    if name == "collect" {
+        return collects_into_result(call).then_some(name);
+    }
+    let std_parse = name == "parse" && call.generic_arg_list().is_some();
+    if starts_in_thread_builder(&expr, uses) || std_parse {
         return Some(name);
     }
-    match known {
-        Some(returns_result) => returns_result.then_some(name),
-        None => {
-            (position == Position::DropArg && !INFALLIBLE.contains(&name.as_str())).then_some(name)
-        }
-    }
+    let arity = arg_count(call.arg_list());
+    let by_name = is_fallible_name(&name, arity) && !is_quiet_send(&name, sends, facts);
+    let by_crate = facts.every_method_returns_result(&name, arity) == Some(true)
+        && !shadowed_by_std(call, &name, uses, facts);
+    (by_name || by_crate).then_some(name)
 }
 
-/// A function call by what is known of its `Result`: a library one from [`std_failure`], or
-/// another with whether this crate's function of that name returns one (`None`: not the crate's).
-enum Called {
-    Library(String),
-    Other(String, Option<bool>),
-}
-
-fn called_function(call: &ast::CallExpr, uses: &Uses, facts: &CrateFacts) -> Option<Called> {
+/// A function call known to return a `Result`: a library one from [`library_failure`], or a
+/// function of this crate whose every definition of that name and arity declares one.
+fn fallible_call(call: &ast::CallExpr, uses: &Uses, facts: &CrateFacts) -> Option<String> {
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
     };
     let path = callee.path()?;
     let name = segments(&path)?.pop()?;
-    let library = uses
-        .resolve(&path)
-        .is_some_and(|full| std_failure(&full_refs(&full)).is_some());
-    if library {
-        return Some(Called::Library(name));
-    }
     let arity = arg_count(call.arg_list());
-    let known = if facts.owns(&path, uses, None)? {
-        Some(
-            facts
-                .function_returns
-                .get(&(name.clone(), arity))
-                .copied()?,
-        )
-    } else {
+    if library_failure(&path, arity, uses, facts).is_some() {
+        return Some(name);
+    }
+    let crate_result = facts.owns(&path, uses, None)?
+        && facts.every_function_returns_result(&name, arity) == Some(true);
+    crate_result.then_some(name)
+}
+
+/// [`std_failure`] of a call's resolved path, unless the path is the crate's own `from_str`
+/// that is known not to return a `Result` (an inherent `fn from_str(..) -> Option<Self>`).
+fn library_failure(
+    path: &ast::Path,
+    arity: usize,
+    uses: &Uses,
+    facts: &CrateFacts,
+) -> Option<Failure> {
+    let full = uses.resolve(path)?;
+    let own_infallible = full.last().is_some_and(|name| {
+        FROM_STR.contains(&name.as_str())
+            && facts.owns(path, uses, None) == Some(true)
+            && facts.function_returns_result(name, arity) == Some(false)
+    });
+    if own_infallible {
         None
-    };
-    Some(Called::Other(name, known))
+    } else {
+        std_failure(&full_refs(&full))
+    }
+}
+
+/// Whether a type is spelled as a `Result` (`Result<..>`, `io::Result<..>`, `fmt::Result`).
+fn is_result_type(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::PathType(path)
+        if path.path().and_then(|full| full.segment()?.name_ref()).is_some_and(|name| name.text() == "Result"))
 }
 
 /// Whether a `collect()` is spelled to build a `Result`, by turbofish or by the type of the
 /// `let` it initializes; without either, nothing says it is one and `Vec<_>` is the usual target.
 fn collects_into_result(call: &ast::MethodCallExpr) -> bool {
-    let outer_is_result = |ty: &ast::Type| {
-        matches!(ty, ast::Type::PathType(path)
-            if path.path().and_then(|full| full.segment()?.name_ref()).is_some_and(|name| name.text() == "Result"))
-    };
     let turbofish = call.generic_arg_list().is_some_and(|args| {
         args.generic_args()
             .filter_map(|arg| ast::TypeArg::cast(arg.syntax().clone()))
             .filter_map(|arg| arg.ty())
-            .any(|ty| outer_is_result(&ty))
+            .any(|ty| is_result_type(&ty))
     });
     let annotated = call
         .syntax()
         .parent()
         .and_then(ast::LetStmt::cast)
         .and_then(|binding| binding.ty())
-        .is_some_and(|ty| outer_is_result(&ty));
+        .is_some_and(|ty| is_result_type(&ty));
     turbofish || annotated
 }
 
@@ -393,7 +435,8 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         {
             continue;
         }
-        if method.text() == "unwrap_or_else" && diverges(&call, uses, facts) {
+        let handled = method.text() == "unwrap_or_else" && diverges(&call, uses, facts);
+        if handled || uses_error(&call) {
             continue;
         }
         let Some(source) = call
@@ -410,16 +453,11 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
             );
             continue;
         }
-        let msg = if logs_its_error(&call) {
-            format!(
-                "`{source}` falls back to a made-up default; the error is logged but the program carries on with wrong data; propagate with `?` or match the expected error (e.g. `NotFound`)"
-            )
-        } else {
-            format!(
-                "`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"
-            )
-        };
-        cx.at(start(method.syntax()), DEFAULT_RULE, msg);
+        cx.at(
+            start(method.syntax()),
+            DEFAULT_RULE,
+            format!("`{source}` fails into a default with no trace, so the cause is lost and the program carries on with wrong data; propagate with `?`, match the expected error (e.g. `NotFound`) and log or return the rest, or justify the fallback in a `lint-allow`"),
+        );
     }
 }
 
@@ -677,16 +715,42 @@ fn copied_binding(expr: &ast::Expr) -> Option<String> {
     Some(path.path()?.as_single_name_ref()?.text().to_owned())
 }
 
-/// Whether the closure of an `unwrap_or_else`/`map_or_else` hands its error parameter to a log
-/// or print macro, so the failure leaves a trace even though the value is still invented.
-fn logs_its_error(call: &ast::MethodCallExpr) -> bool {
-    const LOGGERS: [&str; 7] = [
-        "error", "warn", "info", "debug", "trace", "eprintln", "eprint",
-    ];
-    let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list().and_then(|args| args.args().next())
-    else {
+/// Whether the fallback of an `unwrap_or_else`/`map_or_else` receives the error and uses it: a
+/// path to a function (`syn::Error::into_compile_error`) or a closure that reads its parameter
+/// is a decision on the error, not a default. After `.ok()` there is no error to receive.
+fn uses_error(call: &ast::MethodCallExpr) -> bool {
+    if !call
+        .name_ref()
+        .is_some_and(|name| matches!(name.text(), "unwrap_or_else" | "map_or_else"))
+        || after_ok(call)
+    {
         return false;
-    };
+    }
+    let first = call.arg_list().and_then(|args| args.args().next());
+    if let Some(ast::Expr::ClosureExpr(closure)) = &first {
+        return closure_reads_param(closure);
+    }
+    matches!(first, Some(ast::Expr::PathExpr(_)))
+}
+
+/// Whether the receiver chain of `call` turns its `Result` into an `Option` with `.ok()`.
+fn after_ok(call: &ast::MethodCallExpr) -> bool {
+    let mut source = call.receiver();
+    while let Some(ast::Expr::MethodCallExpr(inner)) = &source
+        && let Some(name) = inner.name_ref()
+        && PASSTHROUGH.contains(&name.text())
+    {
+        if name.text() == "ok" {
+            return true;
+        }
+        source = inner.receiver();
+    }
+    false
+}
+
+/// Whether the body of a closure names its first parameter; a macro body is tokens, so it is
+/// searched by word.
+fn closure_reads_param(closure: &ast::ClosureExpr) -> bool {
     let Some(ast::Pat::IdentPat(param)) = closure
         .param_list()
         .and_then(|list| list.params().next())
@@ -697,22 +761,13 @@ fn logs_its_error(call: &ast::MethodCallExpr) -> bool {
     let Some(name) = param.name().map(|name| name.text().to_owned()) else {
         return false;
     };
-    closure
-        .syntax()
-        .descendants()
-        .filter_map(ast::MacroCall::cast)
-        .filter(|mac| {
-            mac.path()
-                .and_then(|path| path.segment()?.name_ref())
-                .is_some_and(|logger| LOGGERS.contains(&logger.text()))
-        })
-        .any(|mac| {
-            mac.syntax()
-                .text()
-                .to_string()
-                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                .any(|word| word == name)
-        })
+    closure.body().is_some_and(|body| {
+        body.syntax()
+            .text()
+            .to_string()
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .any(|word| word == name)
+    })
 }
 
 /// A call whose value is thrown away at once; `drop-call-result` owns that case.
@@ -851,43 +906,85 @@ fn fallible_source(
     parsing: Parsing,
 ) -> Option<String> {
     let mut expr = peel(receiver.clone());
+    let mut parsed = false;
     while let ast::Expr::MethodCallExpr(call) = &expr
         && PASSTHROUGH.contains(&call.name_ref()?.text())
     {
+        parsed |= parses_in_arguments(call);
         expr = peel(call.receiver()?);
     }
     if let ast::Expr::MethodCallExpr(call) = &expr {
-        let name = call.name_ref()?.text().to_owned();
-        let arity = arg_count(call.arg_list());
-        let returns = facts.method_returns.get(&(name.clone(), arity)).copied();
-        if name == "parse" && arity == 0 {
-            // trusted with a turbofish because only `str::parse` takes a `FromStr` target there
-            let std_parse = call.generic_arg_list().is_some() || returns != Some(false);
-            return (parsing == Parsing::Counts && std_parse).then_some(name);
-        }
-        let builder = chain_start(&expr, uses)
-            .is_some_and(|full| FALLIBLE_BUILDERS.contains(&full_refs(&full).as_slice()));
-        let crate_result = returns == Some(true) && !shadowed_by_std(call, &name, uses, facts);
-        return (builder || FALLIBLE.contains(&name.as_str()) || crate_result).then_some(name);
+        return source_method(call, uses, facts, parsing);
     }
     let ast::Expr::CallExpr(call) = &expr else {
         return None;
     };
+    source_function(call, uses, facts, parsing, parsed)
+}
+
+/// Whether a closure or path given to `map`/`and_then` parses the value, as in
+/// `var("N").ok().and_then(|text| text.parse().ok())`.
+fn parses_in_arguments(call: &ast::MethodCallExpr) -> bool {
+    const PARSING: [&str; 3] = ["parse", "from_str", "from_str_radix"];
+    call.arg_list().is_some_and(|args| {
+        args.syntax().descendants().any(|node| {
+            ast::MethodCallExpr::cast(node.clone())
+                .and_then(|inner| inner.name_ref())
+                .is_some_and(|name| name.text() == "parse")
+                || ast::PathExpr::cast(node)
+                    .and_then(|path| segments(&path.path()?)?.pop())
+                    .is_some_and(|name| PARSING.contains(&name.as_str()))
+        })
+    })
+}
+
+fn source_method(
+    call: &ast::MethodCallExpr,
+    uses: &Uses,
+    facts: &CrateFacts,
+    parsing: Parsing,
+) -> Option<String> {
+    let name = call.name_ref()?.text().to_owned();
+    let arity = arg_count(call.arg_list());
+    let returns = facts.method_returns.get(&(name.clone(), arity)).copied();
+    if name == "parse" && arity == 0 {
+        // trusted with a turbofish because only `str::parse` takes a `FromStr` target there
+        let std_parse = call.generic_arg_list().is_some() || returns != Some(false);
+        return (parsing == Parsing::Counts && std_parse).then_some(name);
+    }
+    let builder = chain_start(&ast::Expr::MethodCallExpr(call.clone()), uses)
+        .is_some_and(|full| FALLIBLE_BUILDERS.contains(&full_refs(&full).as_slice()));
+    let crate_result = returns == Some(true) && !shadowed_by_std(call, &name, uses, facts);
+    (builder || is_fallible_name(&name, arity) || crate_result).then_some(name)
+}
+
+/// A function call that yields a `Result`. `std::env::var` counts only when the chain parses
+/// its value: an absent variable is the expected case, a malformed number is the loss.
+fn source_function(
+    call: &ast::CallExpr,
+    uses: &Uses,
+    facts: &CrateFacts,
+    parsing: Parsing,
+    parsed: bool,
+) -> Option<String> {
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
     };
     let path = callee.path()?;
     let name = segments(&path)?.pop()?;
-    let full = uses.resolve(&path)?;
-    match std_failure(&full_refs(&full)) {
+    let arity = arg_count(call.arg_list());
+    match library_failure(&path, arity, uses, facts) {
         Some(Failure::Io) => return Some(name),
-        Some(Failure::Input) => return (parsing == Parsing::Counts).then_some(name),
+        Some(Failure::Input) => {
+            let env_var = uses
+                .resolve(&path)
+                .is_some_and(|full| full_refs(&full) == ["std", "env", "var"]);
+            return (parsing == Parsing::Counts && (parsed || !env_var)).then_some(name);
+        }
         None => {}
     }
-    let crate_result = facts.owns(&path, uses, None)? && {
-        let arity = arg_count(call.arg_list());
-        facts.function_returns.get(&(name.clone(), arity)) == Some(&true)
-    };
+    let crate_result = facts.owns(&path, uses, None)?
+        && facts.function_returns.get(&(name.clone(), arity)) == Some(&true);
     crate_result.then_some(name)
 }
 
@@ -1040,8 +1137,15 @@ fn is_bevy_query(ty: &ast::Type, uses: &Uses) -> bool {
         })
 }
 
+const SWALLOW_MSG: &str = "this discards the error, so the failure goes unnoticed and its diagnosis is lost; log it, propagate it with `?`, or say in a `lint-allow` why it cannot matter";
+
 fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
-    const MSG: &str = "this discards the error, so the failure goes unnoticed and its diagnosis is lost; log it, propagate it with `?`, or say in a `lint-allow` why it cannot matter";
+    swallowed_arms(cx, root, uses);
+    swallowed_let_elses(cx, root, uses);
+    swallowed_if_lets(cx, root, uses);
+}
+
+fn swallowed_arms(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for arm in root.descendants().filter_map(ast::MatchArm::cast) {
         let body = arm.expr().and_then(|body| trivial(&body));
         let scrutinee = arm
@@ -1052,10 +1156,14 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
         if ignores_error(arm.pat().as_ref(), "Err")
             && body.is_some_and(|kind| ARM_BODIES.contains(&kind))
             && !scrutinee.is_some_and(|value| is_query_lookup(&value, uses))
+            && !cx.in_test(arm.syntax())
         {
-            cx.at(start(arm.syntax()), SWALLOW_RULE, MSG.into());
+            cx.at(start(arm.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
         }
     }
+}
+
+fn swallowed_let_elses(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for binding in root.descendants().filter_map(ast::LetStmt::cast) {
         let body = binding
             .let_else()
@@ -1066,10 +1174,14 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             && !binding
                 .initializer()
                 .is_some_and(|value| is_query_lookup(&value, uses))
+            && !cx.in_test(binding.syntax())
         {
-            cx.at(start(binding.syntax()), SWALLOW_RULE, MSG.into());
+            cx.at(start(binding.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
         }
     }
+}
+
+fn swallowed_if_lets(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
     for branch in root.descendants().filter_map(ast::IfExpr::cast) {
         let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
             continue;
@@ -1082,10 +1194,95 @@ fn swallowed_errors(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses) {
             && !test
                 .expr()
                 .is_some_and(|value| is_query_lookup(&value, uses))
+            && !cx.in_test(branch.syntax())
         {
-            cx.at(start(branch.syntax()), SWALLOW_RULE, MSG.into());
+            cx.at(start(branch.syntax()), SWALLOW_RULE, SWALLOW_MSG.into());
         }
     }
+}
+
+const IF_LET_OK_RULE: &str = "if-let-ok-without-else";
+const LOG_CAUSE_RULE: &str = "log-without-cause";
+
+/// `if let Ok(..) = call { .. }` as a statement, with no `else`: when the call fails for an
+/// outside reason (I/O, a crate function returning a `Result`) the `Err` vanishes unseen.
+/// Channel polling (`recv`, `try_recv`) and parsing are normal and stay out.
+fn if_let_ok_without_else(
+    cx: &mut Findings<'_>,
+    root: &SyntaxNode,
+    uses: &Uses,
+    facts: &CrateFacts,
+) {
+    for branch in root.descendants().filter_map(ast::IfExpr::cast) {
+        let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
+            continue;
+        };
+        let is_ok = matches!(test.pat(), Some(ast::Pat::TupleStructPat(tuple))
+            if tuple.path().and_then(|path| path.as_single_name_ref()).is_some_and(|name| name.text() == "Ok"));
+        let statement = branch.syntax().parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                ra_ap_syntax::SyntaxKind::EXPR_STMT | ra_ap_syntax::SyntaxKind::STMT_LIST
+            )
+        });
+        if !is_ok || branch.else_branch().is_some() || !statement || cx.in_test(branch.syntax()) {
+            continue;
+        }
+        let source = test
+            .expr()
+            .and_then(|value| fallible_source(&value, uses, facts, Parsing::Idiomatic))
+            .filter(|name| !CHANNEL_CALLS.contains(&name.as_str()));
+        if let Some(source) = source {
+            cx.at(
+                start(branch.syntax()),
+                IF_LET_OK_RULE,
+                format!("`if let Ok(..) = {source}(..)` has no `else`, so its `Err` vanishes without a trace when the pattern does not match; add an `else` that logs or returns the error, or match the expected error"),
+            );
+        }
+    }
+}
+
+/// An error branch (`Err(_) => ..`, `if let Err(_) = ..`) that logs but whose pattern discards
+/// the error, so the log cannot say why.
+fn log_without_cause(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    let branches = root
+        .descendants()
+        .filter_map(ast::MatchArm::cast)
+        .filter(|arm| ignores_error(arm.pat().as_ref(), "Err"))
+        .filter_map(|arm| Some((arm.syntax().clone(), arm.expr()?.syntax().clone())))
+        .chain(
+            root.descendants()
+                .filter_map(ast::IfExpr::cast)
+                .filter_map(|branch| {
+                    let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
+                        return None;
+                    };
+                    if !ignores_error(test.pat().as_ref(), "Err") {
+                        return None;
+                    }
+                    let body = branch.then_branch()?;
+                    Some((branch.syntax().clone(), body.syntax().clone()))
+                }),
+        );
+    for (whole, body) in branches {
+        if calls_log_macro(&body) && !cx.in_test(&whole) {
+            cx.at(
+                start(&whole),
+                LOG_CAUSE_RULE,
+                "this logs a failure but its pattern discards the error, so the log cannot say why; bind the error (`Err(error)`) and log it".into(),
+            );
+        }
+    }
+}
+
+fn calls_log_macro(body: &SyntaxNode) -> bool {
+    body.descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|mac| {
+            mac.path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|name| LOG_MACROS.contains(&name.text()))
+        })
 }
 
 const GENERIC_RULE: &str = "generic-error-message";
@@ -1168,18 +1365,6 @@ struct ErrorString {
     direct: bool,
 }
 
-const FORMATTING_MACROS: [&str; 9] = [
-    "format",
-    "format_args",
-    "anyhow",
-    "bail",
-    "eyre",
-    "format_err",
-    "panic",
-    "write",
-    "writeln",
-];
-
 /// A string in a macro that is not its first: `format!("{}", args.join(" "))` has one message
 /// and the rest are values.
 fn is_nested_macro_argument(tok: &ra_ap_syntax::SyntaxToken) -> bool {
@@ -1237,17 +1422,13 @@ fn is_direct(tok: &ra_ap_syntax::SyntaxToken) -> bool {
     })
 }
 
-/// Whether the string is the format string of a macro, or of an `#[error(..)]`: only there
-/// does `{path}` become the value. In `.context(..)`, `.expect(..)` and `Err(..)` it is text.
+/// Whether the string is formatted: any macro call formats its strings (a project macro like
+/// `miette!` included), and so does an `#[error(..)]`. In `.context(..)`, `.expect(..)` and
+/// `Err(..)` outside a macro, `{path}` is text.
 fn is_formatted(tok: &ra_ap_syntax::SyntaxToken) -> bool {
     tok.parent_ancestors().any(|node| {
-        if let Some(mac) = ast::MacroCall::cast(node.clone()) {
-            return mac
-                .path()
-                .and_then(|path| path.segment()?.name_ref())
-                .is_some_and(|name| FORMATTING_MACROS.contains(&name.text()));
-        }
-        ast::Attr::cast(node).is_some_and(|attr| super::attrs::path_of(&attr) == ["error"])
+        node.kind() == ra_ap_syntax::SyntaxKind::MACRO_CALL
+            || ast::Attr::cast(node).is_some_and(|attr| super::attrs::path_of(&attr) == ["error"])
     })
 }
 

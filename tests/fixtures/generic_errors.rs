@@ -66,3 +66,10 @@ fn in_a_test() {
     let a = fetch().expect("an error occurred");
     panic!("oops");
 }
+
+//@ file: src/project_macros.rs
+fn project_macros() {
+    let a = Err(miette!("file {path} is invalid"));
+    let b = Err(my_error!("file {path} is invalid"));
+    let c = fetch().context("file {path} is invalid"); //~ generic-error-message: printed literally
+}

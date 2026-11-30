@@ -158,7 +158,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 48] = [
+pub const RULES: [RuleInfo; 50] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -272,7 +272,7 @@ pub const RULES: [RuleInfo; 48] = [
     rule(
         "drop-call-result",
         Tier::Default,
-        "a `Result` dropped on purpose (`drop(call)`, `let _ = call`); propagate, log or handle it",
+        "a `Result` known to come from a call dropped on purpose (`drop(call)`, `let _ = call`); propagate, log or handle it. Channel sends are reported only with `channel-sends = true`",
         "a dropped `Result` hides a failure nobody sees",
         "propagate, log or handle it",
     ),
@@ -284,9 +284,23 @@ pub const RULES: [RuleInfo; 48] = [
         "log it, propagate it or justify it",
     ),
     rule(
+        "if-let-ok-without-else",
+        Tier::OptIn,
+        "`if let Ok(..) = call { .. }` with no `else` on a call that fails for an outside reason (I/O, a crate function returning a `Result`); handle or log the `Err`",
+        "the `Err` vanishes without a trace when the pattern does not match",
+        "add an `else` that logs or returns the error, or match the expected error",
+    ),
+    rule(
+        "log-without-cause",
+        Tier::OptIn,
+        "an error branch that logs but whose pattern discards the error (`Err(_) => warn!(..)`); bind the error and log it",
+        "a log that reports a failure without its cause cannot be diagnosed",
+        "bind the error and log it",
+    ),
+    rule(
         "result-to-default",
         Tier::Core,
-        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) or a `match` with an `Err(_)` default turning a fallible call into a default in production code; handle the error",
+        "`.unwrap_or*`/`.map_or*` (also after `.ok()`) or a `match` with an `Err(_)` default turning a fallible call into a default in production code; handle the error. A fallback that uses the error, and `env::var` not parsed in the chain, are not reported",
         "turning a failure into a default makes it look like a valid value",
         "handle the error",
     ),
