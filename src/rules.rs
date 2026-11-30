@@ -1,9 +1,10 @@
 //! The one table of built-in rules. Moving a rule between tiers, or adding one, is an edit here
 //! and nowhere else: `rules`, the config checks and the `lint-allow` placement all read it.
 
-/// How much a project may change whether a rule runs. The tier is the rule's identity: the core
-/// rules are what the tool is for, so only an explicit `{ off = "<reason>" }` in `deslopfy.toml`
-/// switches them off, and every run says so.
+/// How much a project may change whether a rule runs.
+///
+/// The tier is the rule's identity: the core rules are what the tool is for, so only an explicit
+/// `{ off = "<reason>" }` in `deslopfy.toml` switches them off, and every run says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
     /// On unless `deslopfy.toml` gives it `{ off = "<reason>" }`, which every run reports; a
