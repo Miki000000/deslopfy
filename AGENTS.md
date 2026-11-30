@@ -24,8 +24,9 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 |---|---|
 | `src/main.rs` | the `cargo-deslopfy` binary, one call into `cli::run_with` |
 | `src/cli.rs` | `lint`, `measure`, `rules`, exit codes, `run_with(extra)` |
-| `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the three options |
-| `src/diff.rs` | `--changed-since`: changed lines from `git diff`, untracked files |
+| `src/config.rs` | `deslopfy.toml`: rule switches, `paths.exclude`, the options |
+| `src/diff.rs` | `--changed-since`: changed lines since the merge base from `git diff`, untracked files |
+| `src/baseline.rs` | `cargo deslopfy baseline`: per-file, per-rule counts in `deslopfy-baseline.toml` and the stale check |
 | `src/glob.rs` | `*`, `**`, `?` matcher for `paths.exclude` |
 | `src/workspace.rs` | `cargo metadata` project model, file discovery, exclude guard |
 | `src/rules.rs` | **the one rule table** (`RULES`): name, tier, summary, `why`, `fix`, comment flag; `Tier`, `RuleInfo` |
@@ -33,7 +34,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/lint.rs` | engine: `Findings`, `lint-allow`, config filtering, `Builtin` check wiring all rule modules |
 | `src/lint/project.rs` | crate facts gathered across files, `Location` (crate and module of a file) |
 | `src/lint/{paths,macros,attrs,flow,types}.rs` | name resolution, macro-body reparse, attributes and test detection, intra-function dataflow, receiver types |
-| `src/lint/{comments,hygiene,dead,dupes,blocking,results,policy,security,select_timer,naming,magic,test_rules}.rs` | the rules, grouped by area |
+| `src/lint/{comments,hygiene,dead,dupes,blocking,results,policy,security,select_timer,naming,magic,test_rules,collections}.rs`, `src/lint/blocking/tasks.rs` | the rules, grouped by area (`tasks.rs`: `http-no-timeout`, `ignored-task-result`, called from `blocking::check`) |
 | `src/testing.rs` | public fixture harness (`check_fixtures`) |
 | `src/error.rs` | `Error` |
 | `tests/fixtures/*.rs` | rule fixtures; `tests/fixtures.rs` runs them; `tests/cli.rs` runs the binary |
