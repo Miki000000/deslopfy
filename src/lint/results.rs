@@ -936,16 +936,61 @@ fn quoted(token: &str) -> String {
         .to_owned()
 }
 
+/// A message string, and whether the code around it formats `{..}` placeholders.
+struct ErrorString {
+    offset: usize,
+    text: String,
+    formatted: bool,
+}
+
+const FORMATTING_MACROS: [&str; 9] = [
+    "format",
+    "format_args",
+    "anyhow",
+    "bail",
+    "eyre",
+    "format_err",
+    "panic",
+    "write",
+    "writeln",
+];
+
+/// Whether the string is the format string of a macro, or of an `#[error(..)]`: only there
+/// does `{path}` become the value. In `.context(..)`, `.expect(..)` and `Err(..)` it is text.
+fn is_formatted(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    tok.parent_ancestors().any(|node| {
+        if let Some(mac) = ast::MacroCall::cast(node.clone()) {
+            return mac
+                .path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|name| FORMATTING_MACROS.contains(&name.text()));
+        }
+        ast::Attr::cast(node).is_some_and(|attr| super::attrs::path_of(&attr) == ["error"])
+    })
+}
+
+/// The first `{..}` placeholder of a string, ignoring escaped braces.
+fn placeholder_of(text: &str) -> Option<String> {
+    let cleaned = text.replace("{{", "").replace("}}", "");
+    let open = cleaned.find('{')?;
+    let inside = cleaned.get(open..)?.split_inclusive('}').next()?;
+    inside.ends_with('}').then(|| inside.to_owned())
+}
+
 /// Every string a failure is reported with: an `Err(..)` literal, the message of `anyhow!`,
 /// `bail!`, `eyre!` or `panic!`, an argument of `.context(..)` or `.expect(..)`, and an
 /// `#[error("..")]` attribute, each with where it starts.
-fn error_strings(root: &SyntaxNode) -> Vec<(usize, String)> {
+fn error_strings(root: &SyntaxNode) -> Vec<ErrorString> {
     let mut found = Vec::new();
-    let strings_in = |node: &SyntaxNode| -> Vec<(usize, String)> {
+    let strings_in = |node: &SyntaxNode| -> Vec<ErrorString> {
         node.descendants_with_tokens()
             .filter_map(ra_ap_syntax::SyntaxElement::into_token)
             .filter(|tok| tok.kind() == ra_ap_syntax::SyntaxKind::STRING)
-            .map(|tok| (start_of(&tok), quoted(tok.text())))
+            .map(|tok| ErrorString {
+                offset: start_of(&tok),
+                text: quoted(tok.text()),
+                formatted: is_formatted(&tok),
+            })
             .collect()
     };
     for call in root.descendants().filter_map(ast::CallExpr::cast) {
@@ -985,14 +1030,23 @@ fn start_of(tok: &ra_ap_syntax::SyntaxToken) -> usize {
 }
 
 pub fn generic_error_messages(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &[String]) {
-    for (offset, text) in error_strings(root) {
-        if cx.in_test_at(root, offset) || !is_generic_message(&text, extra) {
+    for message in error_strings(root) {
+        let offset = message.offset;
+        if cx.in_test_at(root, offset) {
             continue;
         }
-        cx.at(
-            offset,
-            GENERIC_RULE,
-            format!("`{text}` would fit any failure, so whoever reads it cannot tell what to fix; say what was being done and what went wrong (the file, the field, the cause)"),
-        );
+        let placeholder = placeholder_of(&message.text);
+        let generic = message.text.trim().is_empty() || is_generic_message(&message.text, extra);
+        let msg = match (placeholder, generic) {
+            (Some(held), _) if !message.formatted => format!(
+                "`{held}` is printed literally: `.context`, `.expect` and `Err(..)` do not format; use `.with_context(|| format!(..))`, `unwrap_or_else(|e| panic!(..))` or `Err(format!(..))`"
+            ),
+            (None, true) => format!(
+                "`{}` would fit any failure, so whoever reads it cannot tell what to fix; say what was being done and what went wrong (the file, the field, the cause)",
+                message.text
+            ),
+            _ => continue,
+        };
+        cx.at(offset, GENERIC_RULE, msg);
     }
 }

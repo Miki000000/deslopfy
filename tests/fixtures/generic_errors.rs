@@ -25,7 +25,24 @@ enum Failure {
     Missing,
 }
 
+//@ file: src/literal_braces.rs
+fn braces() {
+    let a = fetch().context("failed to read {path}"); //~ generic-error-message: printed literally
+    let b = fetch().expect("failed {}"); //~ generic-error-message: printed literally
+    let c: Result<(), String> = Err("failed {}".to_string()); //~ generic-error-message: do not format
+    let d = fetch().context(""); //~ generic-error-message: would fit any failure
+    let e = fetch().expect("   "); //~ generic-error-message
+    let f: Result<(), String> = Err("".into()); //~ generic-error-message
+}
+
 //@ file: src/clean.rs
+fn formatted() -> Result<(), String> {
+    let a = fetch().with_context(|| format!("failed to read {path}"));
+    let b = fetch().context(format!("failed to read {path}"));
+    let c = Err(format!("failed {}", code));
+    let escaped = fetch().context("literal {{braces}} are meant");
+    panic!("failed to read {path}");
+}
 fn specific() -> Result<(), String> {
     let a = Err("config is missing the `name` field".to_string());
     let b = fetch().context("failed to read settings.toml");
@@ -37,7 +54,6 @@ fn specific() -> Result<(), String> {
 
 fn mixed() {
     panic!("could not find the player entity");
-    let e = fetch().context("");
 }
 
 #[test]
