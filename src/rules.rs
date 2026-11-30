@@ -207,9 +207,9 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "bool-literal-arg",
         Tier::Default,
-        "`true`/`false` passed to a crate function; take an enum instead",
-        "a bare bool at the call site does not say what it switches",
-        "take an enum instead",
+        "`true`/`false` passed to a crate function, one finding per call; take an enum instead",
+        "a bare bool at the call site does not say what it switches; a `/* name = */` comment, test code (by default) and std-named methods on non-crate receivers are left alone",
+        "take an enum instead, or name the argument with a `/* name = */` comment",
     ),
     rule(
         "magic-number",

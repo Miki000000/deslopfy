@@ -35,7 +35,28 @@ impl App {
         std::fs::OpenOptions::new().create(true);
         ratatui::step(rows, false);
         let flag = std::convert::identity(true);
+        mixed(1, false, true); //~ bool-literal-arg: `mixed(_, false, true)`
+        mixed(1, /* wanter = */ false, /*loud:*/ true);
+        flags.insert(1, true);
+        self.insert(1, true); //~ bool-literal-arg
+        let mut other = Vec::new();
+        other.insert(1, true);
+        self.insert(1, /* hit = */ true);
     }
+
+    fn insert(&mut self, key: u32, hit: bool) {}
+}
+
+struct Bag;
+
+impl Bag {
+    fn insert(&mut self, key: u32, hit: bool) {}
+}
+
+fn mixed(count: u32, wanter: bool, loud: bool) {}
+
+fn typed(bag: &mut Bag) {
+    bag.insert(1, true); //~ bool-literal-arg
 }
 
 fn step(rows: usize, down: bool) {}
