@@ -317,6 +317,14 @@ fn built_kind() -> Kind {
 #[allow(dead_code)]
 fn documented_dead() {}
 
+// FIXME: workaround for a compiler crash in some toolchain releases
+#[expect(dead_code)]
+fn crash_workaround() {}
+
+// Somehow this is necessary for the macros to be exported on old toolchains.
+#[allow(dead_code)]
+fn export_anchor() {}
+
 struct Backend {
     // process id of this backend
     // used to send cancel requests

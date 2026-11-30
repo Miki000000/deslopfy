@@ -244,9 +244,11 @@ impl Verdict {
     }
 }
 
-const DEFERRAL_WORDS: [&str; 6] = ["later", "eventually", "someday", "soon", "todo", "fixme"];
+const DEFERRAL_WORDS: [&str; 5] = ["later", "eventually", "someday", "soon", "todo"];
 const DEFERRAL_PHRASES: [&str; 2] = ["for now", "por enquanto"];
 const PURPOSE_PHRASES: [&str; 5] = ["used to", "used for", "used by", "kept for", "needed for"];
+/// Words that say why dead code is kept, beyond the reason words of comments in general.
+const KEEP_WORDS: [&str; 2] = ["workaround", "necessary"];
 const TEST_WORDS: [&str; 3] = ["test", "tests", "testing"];
 
 /// The `//` comment lines directly above the attribute, joined.
@@ -288,7 +290,8 @@ fn excused_above(attr: &ast::Attr, verdict: &Verdict) -> bool {
                     .iter()
                     .any(|phrase| spaced.contains(phrase));
             let states = comments::states_why(&text, &[])
-                || PURPOSE_PHRASES.iter().any(|phrase| spaced.contains(phrase));
+                || PURPOSE_PHRASES.iter().any(|phrase| spaced.contains(phrase))
+                || words.iter().any(|word| KEEP_WORDS.contains(&word.as_str()));
             states && !defers
         }
     }
