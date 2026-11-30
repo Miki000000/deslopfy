@@ -14,6 +14,28 @@ async fn dropped() {
     let _ = tokio::spawn(work()).await; //~ ignored-task-result
     let worker = std::thread::spawn(work);
     let _ = worker.join(); //~ ignored-task-result
+    let _ = tokio::spawn(work()); //~ ignored-task-result
+    let _ = tokio::task::spawn(work()); //~ ignored-task-result
+    let task = tokio::spawn(work());
+    drop(task); //~ ignored-task-result
+    std::thread::spawn(|| -> io::Result<()> { //~ ignored-task-result
+        run()
+    });
+    std::thread::spawn(|| {  //~ ignored-task-result
+        run()?;
+        Ok(())
+    });
+    tokio::task::spawn_blocking(|| -> Result<(), Error> { run() }); //~ ignored-task-result
+    let _ = tokio::task::spawn_blocking(|| load_all()); //~ ignored-task-result
+    tokio::task::spawn_blocking(|| load_all()).await; //~ ignored-task-result
+}
+
+fn load_all() -> Result<(), Error> {
+    Ok(())
+}
+
+fn forget(handle: tokio::task::JoinHandle<()>) {
+    drop(handle); //~ ignored-task-result
 }
 
 #[cfg(test)]
@@ -33,6 +55,21 @@ async fn kept() {
     let handle = tokio::spawn(work());
     handle.await?;
     let _ = other.await;
-    let _ = tokio::spawn(work());
     let result = tokio::spawn(async { step().await? });
 }
+
+//@ file: src/fire.rs
+async fn fire(handle: Handle) {
+    tokio::spawn(work());
+    drop(handle);
+    drop(other);
+    std::thread::spawn(|| {
+        work();
+    });
+    std::thread::spawn(|| run());
+    let worker = std::thread::spawn(|| -> io::Result<()> { run() });
+    tokio::task::spawn_blocking(|| plain());
+    let _ = tokio::task::spawn_blocking(|| plain());
+}
+
+fn plain() {}

@@ -12,6 +12,26 @@ fn bare() {
     let e = reqwest::ClientBuilder::new().build(); //~ http-no-timeout
 }
 
+fn connect_only() {
+    let b = Client::builder().connect_timeout(Duration::from_secs(5)).build(); //~ http-no-timeout
+}
+
+fn untimed_request() {
+    let client = reqwest::Client::new(); //~ http-no-timeout
+    client.post(url).timeout(Duration::from_secs(5)).send();
+    client.get(url).send();
+}
+
+fn escaping() -> Client {
+    let client = reqwest::Client::new(); //~ http-no-timeout
+    client
+}
+
+fn passed(url: &str) {
+    let client = reqwest::Client::new(); //~ http-no-timeout
+    fetch(&client, url);
+}
+
 #[cfg(test)]
 mod tests {
     fn fake() {
@@ -25,9 +45,17 @@ use std::time::Duration;
 
 fn bounded() {
     let a = Client::builder().timeout(Duration::from_secs(5)).build();
-    let b = Client::builder().connect_timeout(Duration::from_secs(5)).build();
     let c = reqwest::ClientBuilder::new().read_timeout(Duration::from_secs(5)).build();
     let d = Client::builder();
     let e = other::Client::new();
 }
 
+
+//@ file: src/per_request.rs
+use std::time::Duration;
+
+async fn per_request(url: &str) {
+    let client = reqwest::Client::new();
+    client.post(url).timeout(Duration::from_secs(5)).send().await;
+    client.get(url).header("a", "b").timeout(Duration::from_secs(5)).send().await;
+}
