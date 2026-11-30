@@ -316,6 +316,15 @@ fn silent_return_is_not_a_skip() {
     assert!(run(), "runs");
 }
 
+#[test]
+fn a_method_of_the_value_under_test_is_not_a_probe() {
+    let outcome = run();
+    if !outcome.is_ready() {
+        return; //~ test-cannot-fail
+    }
+    assert!(outcome.ok, "ok");
+}
+
 #[rstest]
 fn rstest_conditional_assert() {
     if let Some(found) = run() { //~ test-cannot-fail

@@ -41,7 +41,6 @@ const PAUSE: [&str; 3] = ["tokio", "time", "pause"];
 const EQUALITY_WORDS: [&str; 3] = ["eq", "equality", "reflexive"];
 const ENV_MACROS: [&str; 3] = ["cfg", "env", "option_env"];
 const ENV_VARS: [&str; 2] = ["var", "var_os"];
-const OPTION_QUERIES: [&str; 5] = ["is_ok", "is_err", "is_some", "is_none", "is_empty"];
 const PROBE_WORDS: [&str; 6] = [
     "supports",
     "available",
@@ -527,18 +526,32 @@ fn environmental(condition: &SyntaxNode) -> bool {
             match follow(&tok) {
                 Follow::Macro => ENV_MACROS.contains(&name),
                 Follow::Path => name == "env",
-                Follow::Call => probe_name(name),
+                Follow::Call => probe_name(&tok),
                 Follow::Neither => false,
             }
         })
 }
 
-fn probe_name(name: &str) -> bool {
+/// `has_*`/`is_*` count only as free functions: as a method (`outcome.is_ready()`) they ask the
+/// value under test, and returning on that is the silent pass the rule exists for.
+fn probe_name(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let name = tok.text();
     let prefixed = ["has_", "is_"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
-        && !OPTION_QUERIES.contains(&name);
+        && !is_method(tok);
     prefixed || ENV_VARS.contains(&name) || PROBE_WORDS.iter().any(|word| name.contains(word))
+}
+
+fn is_method(tok: &ra_ap_syntax::SyntaxToken) -> bool {
+    let mut previous = tok.prev_token();
+    while let Some(before) = &previous {
+        if before.kind() != SyntaxKind::WHITESPACE {
+            break;
+        }
+        previous = before.prev_token();
+    }
+    previous.is_some_and(|before| before.text() == ".")
 }
 
 fn early_return(node: &SyntaxNode, asserts: &[usize]) -> Vec<usize> {
