@@ -17,6 +17,10 @@ pub const FILE_NAME: &str = "deslopfy.toml";
 /// The only per-rule knobs. Lists of what a rule treats as fallible or as deferral language are
 /// deliberately not here: a list a project can edit is a list a project can empty.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent rule option of deslopfy.toml, not a state"
+)]
 pub struct Options {
     /// `magic-number`: callee names (a function, method or path segment such as `Constraint`)
     /// whose literal arguments read as a table where they are written and need no name.
@@ -179,6 +183,28 @@ struct RawBlanketExpect {
     skip_tests: bool,
 }
 
+impl RawOptions {
+    fn into_options(self) -> Options {
+        Options {
+            custom: self.custom,
+            exempt_callees: self.magic_number.exempt_callees,
+            extra_field_words: self.secret_in_debug.extra_field_words,
+            extra_why_words: self.comment_without_why.extra_why_words,
+            extra_generic_words: self
+                .generic_error_message
+                .extra_generic_words
+                .iter()
+                .map(|word| word.to_lowercase())
+                .collect(),
+            bool_literal_skip_tests: self.bool_literal_arg.skip_tests,
+            trusted_sql_wrappers: self.sql_format.trusted_wrappers,
+            report_channel_sends: self.drop_call_result.channel_sends,
+            redundant_comment_skip_tests: self.redundant_comment.skip_tests,
+            blanket_expect_skip_tests: self.blanket_expect.skip_tests,
+        }
+    }
+}
+
 /// Every option table that is not a built-in rule's must name a rule of a custom check, and
 /// hold only the keys that rule declares, with the types it declares, or a typo would silently
 /// configure nothing.
@@ -288,24 +314,7 @@ impl Config {
         }
         config.exclude = raw.paths.exclude;
         check_custom_tables(&raw.options, rules)?;
-        config.options = Options {
-            custom: raw.options.custom,
-            exempt_callees: raw.options.magic_number.exempt_callees,
-            extra_field_words: raw.options.secret_in_debug.extra_field_words,
-            extra_why_words: raw.options.comment_without_why.extra_why_words,
-            extra_generic_words: raw
-                .options
-                .generic_error_message
-                .extra_generic_words
-                .iter()
-                .map(|word| word.to_lowercase())
-                .collect(),
-            bool_literal_skip_tests: raw.options.bool_literal_arg.skip_tests,
-            trusted_sql_wrappers: raw.options.sql_format.trusted_wrappers,
-            report_channel_sends: raw.options.drop_call_result.channel_sends,
-            redundant_comment_skip_tests: raw.options.redundant_comment.skip_tests,
-            blanket_expect_skip_tests: raw.options.blanket_expect.skip_tests,
-        };
+        config.options = raw.options.into_options();
         if config
             .options
             .extra_generic_words
