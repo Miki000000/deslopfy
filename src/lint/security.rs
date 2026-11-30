@@ -68,6 +68,8 @@ const STRINGY_TYPES: [&str; 5] = ["String", "str", "Vec", "Bytes", "BytesMut"];
 const FORMAT_MACROS: [&str; 4] = ["format", "format_args", "write", "writeln"];
 /// The `sqlx` marker that says the SQL is safe; always trusted.
 const ASSERT_SQL_SAFE: &str = "AssertSqlSafe";
+/// Functions that escape an identifier, so the value they return is not injectable.
+const ESCAPERS: [&str; 2] = ["quote_ident", "quote_identifier"];
 const FRAGMENT_KEYWORDS: [&str; 4] = ["WHERE", "AND", "OR", "SET"];
 const COMPARISONS: [&str; 4] = ["=", "<>", "!=", "LIKE"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "cmd", "powershell"];
@@ -258,7 +260,7 @@ fn sql_in_format(cx: &mut Findings<'_>, root: &SyntaxNode, trusted: &[String]) {
         };
         if (is_sql(&literal) || is_sql_fragment(&literal))
             && interpolates_value(&literal, &args, &|value| {
-                is_sql_text(value) || is_own_text(value, root)
+                is_sql_text(value) || is_own_text(value, root) || is_escaped(value, trusted)
             })
             && !in_trusted_wrapper(&mac, trusted)
             && !only_trusted_uses(&mac, trusted)
@@ -271,6 +273,24 @@ fn sql_in_format(cx: &mut Findings<'_>, root: &SyntaxNode, trusted: &[String]) {
             );
         }
     }
+}
+
+/// A call to an identifier escaper (`quote_ident(t)`, `escape_*`) or to a configured wrapper.
+fn is_escaped(value: &ast::Expr, trusted: &[String]) -> bool {
+    let name = if let ast::Expr::CallExpr(call) = value {
+        if let Some(ast::Expr::PathExpr(path)) = call.expr() {
+            path_name(&path)
+        } else {
+            None
+        }
+    } else if let ast::Expr::MethodCallExpr(call) = value {
+        call.name_ref().map(|name| name.text().to_owned())
+    } else {
+        None
+    };
+    name.is_some_and(|name| {
+        ESCAPERS.contains(&name.as_str()) || name.starts_with("escape_") || trusted.contains(&name)
+    })
 }
 
 fn macro_name(mac: &ast::MacroCall) -> Option<String> {
