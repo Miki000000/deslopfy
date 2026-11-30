@@ -384,7 +384,7 @@ pub const RULES: [RuleInfo; 40] = [
     .on_comment(),
     rule(
         "duplicate-fn-body",
-        Tier::OptIn,
+        Tier::Default,
         "a function whose body is another's with the locals renamed; extract the shared code",
         "a fix made in one copy is missed in the other, and the copies drift apart",
         "extract the shared code into one function (or a generic or a macro for impls)",
