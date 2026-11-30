@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Changed (breaking)
 - Custom checks are held to their contract: reporting a rule that no check declares in `rules()`, a check that panics (now exit 2 naming its rules and the file, not exit 101), and a rule name that is empty, not kebab-case or `lint-allow` are errors.
@@ -26,6 +26,7 @@
 
 ### Added
 - Custom rules: `Check::macro_arms` returning `MacroArms::Read` runs the check on each `macro_rules!` arm too (`SourceFile::is_macro_arm`); `CrateFacts::function_returns_result`, `method_returns_result`, `functions_named` and `diverges` are public; `[options.<custom-rule>]` tables reach the check through `Options::custom`, and `deslopfy::toml` is re-exported.
+- Options `[options.redundant-comment] skip-tests` (default `true`: comments in test code, mostly labels of test data, are not reported) and `[options.blanket-expect] skip-tests` (default `false`).
 - Custom rules can exempt findings of other rules: `Check::exempts(file, finding)` (default: never) is asked before `lint-allow` for every default and opt-in finding, never for core rules, so a project states its own expected cases in its binary instead of the core knowing any framework. With it come `Finding` (`rule()`, `token(file)`), `flow::declared_type(name, at)` (the type a parameter or typed `let` was declared with), `testing::check_fixtures_with_builtin` (fixtures run next to the built-in rules; only your rules need a failing and a clean case) and `examples/exempt_rule.rs`.
 - A custom binary named `cargo-<name>` runs as `cargo <name>`: the subcommand argument cargo passes is dropped, and usage and error messages name `cargo <name>` instead of `cargo deslopfy`.
 - The arms of a `macro_rules!` are linted: each is rebuilt as a function body (`$name` as `name`, `$crate` as `crate`, a repetition written once, the `use` items around the macro in scope) and read by the rules on errors and results, `sql-format`, `secret-in-debug`, the `select!` rules and the test rules; findings point into the macro. Arms that build a pattern or a type, and macros of test code, are skipped; naming, comment and dead-code rules do not run on them.
@@ -52,6 +53,13 @@
 - `--version` / `-V`; `--format github` (`::error file=,line=,col=,title=::msg` annotations); JSON findings carry `why` and `fix`; a CI workflow.
 
 ### Fixed
+- A `.rs` file that is not Rust source (it holds an ESC character, or its first syntax error is on line 1) is skipped with one warning and yields no findings; a syntax error on a later line keeps the old warning and the findings.
+- `drop-call-result` and the other `Result` rules: an awaited `recv()` (the async channel one returns an `Option`) counts only on a receiver known to be a type of the crate whose `recv` returns a `Result`; a blocking `recv()` is unchanged. With `channel-sends` off, a crate `send` that returns a `Result` makes a dropped send reportable only on `self` or a known crate receiver, in both forms (`let _ = tx.send(..)` and `tx.send(..).ok();`).
+- `log-without-cause`: `Err(_req)` (an underscore name other than `_`, `_e`, `_err`, `_error`) is not reported, the payload is not an error.
+- `deferral-phrase`: the phrases that elide code on purpose (`for demonstration purposes`, `in a real application`, `omitted for brevity`, `in production you would`, `rest of the code`, `your code here`, `implementation goes here`) are not reported under an `examples/` directory.
+- `blanket-expect`: an inner `#![allow(dead_code)]` is spared in a module shared by integration tests (a subdirectory of `tests/`), and compile-test inputs (`fail`, `pass` or `ui` directory under `tests/`) are skipped.
+- `redundant-comment`: a comment with no letter in it (`// 11`) and pseudo-code that `commented-out-code` spares (`// r[p2] = p1`) are not reported.
+- `bool-literal-arg`: the message agrees in number (`a bare bool (..) that hides what it means`, `bare bools (..) that hide what they mean`).
 - The fixture harness dropped every line before the first `//@ file:`, so a fixture without that line tested nothing and passed; that code is now `src/lib.rs`.
 - An offset past the end of the file is reported on its last line instead of a line the file does not have.
 - `--changed-since` saw no change in a file whose path git quotes (`src/ação/mod.rs`, printed as `"src/a\303\247..."`), nor in any tracked file when `diff.noprefix` or `diff.mnemonicPrefix` is set: deslopfy now passes `core.quotePath=false` and its own `a/`/`b/` prefixes, decodes quoted paths, drops the TAB git puts after a path with a space (`src/sp ace.rs`), and reads untracked files NUL-separated.
