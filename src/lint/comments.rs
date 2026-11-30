@@ -420,26 +420,56 @@ const fn is_code_only(kind: SyntaxKind) -> bool {
 
 const STEP_MSG: &str = "this function narrates its steps in numbered comments, which go stale on the first edit; extract each step into a function with a name that says it";
 
-/// The number a `// 1.`, `// 2)`, `// 3:` or `// Step 4:` comment counts, unless it points at a
-/// spec or an algorithm (`RFC`, `§`, `step 3 of ..`), where the numbering is not the author's.
-fn step_number(comment: &str) -> Option<u32> {
+/// The label and number of a `// 1.`, `// 2)`, `// 3:` or `// Passo 4:` comment, unless it points
+/// at a spec or an algorithm (`RFC`, `§`, `step 3 of ..`), where the numbering is not the
+/// author's. The label is one word, in any language, and must match along a sequence.
+fn step_number(comment: &str) -> Option<(Option<String>, u32)> {
     let text = comment.trim_start_matches('/').trim().to_lowercase();
     if text.contains("rfc") || text.contains('§') {
         return None;
     }
-    let numbered = text
-        .strip_prefix("step")
-        .map_or(text.as_str(), str::trim_start);
+    let (label, numbered) = match text.split_once(char::is_whitespace) {
+        Some((word, rest)) if word.chars().all(char::is_alphabetic) && !word.is_empty() => {
+            (Some(word.to_owned()), rest.trim_start())
+        }
+        _ => (None, text.as_str()),
+    };
     let digits: String = numbered.chars().take_while(char::is_ascii_digit).collect();
     let rest = numbered.get(digits.len()..)?;
-    let own_step = rest.starts_with(['.', ')', ':']);
-    let of_algorithm = rest.trim_start().starts_with("of ");
-    (own_step && !of_algorithm).then(|| digits.parse().ok())?
+    let mut after = rest.chars();
+    let counts = after
+        .next()
+        .is_some_and(|mark| matches!(mark, '.' | ')' | ':'))
+        && after.next().is_none_or(char::is_whitespace);
+    let of_algorithm = rest
+        .get(1..)
+        .is_some_and(|tail| tail.trim_start().starts_with("of "));
+    (counts && !of_algorithm).then(|| digits.parse().ok().map(|number| (label, number)))?
 }
 
-/// Two `//` comments of one function that count on from each other: `1.` then `2.`.
+/// Whether anything but whitespace and comments sits between the two comments: a plan written
+/// as a block of comments is an explanation, steps spread between code narrate it.
+fn code_between(first: &SyntaxToken, second: &SyntaxToken) -> bool {
+    let mut next = first.next_token();
+    while let Some(token) = next {
+        if token.text_range().start() >= second.text_range().start() {
+            return false;
+        }
+        if !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
+            return true;
+        }
+        next = token.next_token();
+    }
+    false
+}
+
+/// A comment token with the label and number it counts as.
+type StepComment = (SyntaxToken, Option<String>, u32);
+
+/// Two `//` comments of one function that count on from each other (`1.` then `2.`, or
+/// `Passo 1:` then `Passo 2:`) with code between them.
 fn step_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
-    let mut by_fn: BTreeMap<usize, Vec<(usize, u32)>> = BTreeMap::new();
+    let mut by_fn: BTreeMap<usize, Vec<StepComment>> = BTreeMap::new();
     for tok in root
         .descendants_with_tokens()
         .filter_map(SyntaxElement::into_token)
@@ -449,19 +479,21 @@ fn step_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
             .parent_ancestors()
             .find(|node| node.kind() == SyntaxKind::FN)
             .map(|function| usize::from(function.text_range().start()));
-        if let (Some(owner), Some(number)) = (owner, step_number(tok.text())) {
-            by_fn
-                .entry(owner)
-                .or_default()
-                .push((tok.text_range().start().into(), number));
+        if let (Some(owner), Some((label, number))) = (owner, step_number(tok.text())) {
+            by_fn.entry(owner).or_default().push((tok, label, number));
         }
     }
     for steps in by_fn.values() {
-        let first = steps
-            .windows(2)
-            .find(|pair| matches!(pair, [(_, one), (_, two)] if *two == one + 1));
-        if let Some([(offset, _), _]) = first {
-            cx.at(*offset, "step-comment", STEP_MSG.into());
+        let first = steps.windows(2).find(|pair| {
+            matches!(pair, [(one, label, count), (two, other, next)]
+                if label == other && *next == count + 1 && code_between(one, two))
+        });
+        if let Some([(token, _, _), _]) = first {
+            cx.at(
+                token.text_range().start().into(),
+                "step-comment",
+                STEP_MSG.into(),
+            );
         }
     }
 }

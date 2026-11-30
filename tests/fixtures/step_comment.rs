@@ -32,7 +32,39 @@ fn stepwise() {
     read();
 }
 
+fn labelled() {
+    // Passo 1: ler o arquivo //~ step-comment
+    ler();
+    // Passo 2: validar
+    validar();
+}
+
 //@ file: src/clean.rs
+fn plan_block() {
+    // Two passes:
+    // 1. collect keys
+    // 2. sort them
+    work();
+}
+
+fn decimals() {
+    // 1.5 s is the default
+    a();
+    // 2.0 drops the legacy path
+    b();
+}
+
+fn different_labels() {
+    // Version 2: changed the layout
+    a();
+    // Step 3: this is a different thing
+    b();
+}
+
+fn lone_label() {
+    // Version 2: the layout changed here
+    a();
+}
 fn one_numbered_comment() {
     // 1. only one, so no sequence
     work();
