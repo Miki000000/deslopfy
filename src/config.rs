@@ -27,9 +27,6 @@ pub struct Options {
     /// `comment-without-why`: words that state a reason in the project's language, added to the
     /// built-in English ones (`because`, `since`, ..).
     pub extra_why_words: Vec<String>,
-    /// `chat-residue`: assistant phrases in the project's language, added to the built-in
-    /// English ones and matched at the start of a `//` comment line, never in docs.
-    pub extra_chat_phrases: Vec<String>,
 }
 
 /// A parsed and validated `deslopfy.toml`.
@@ -72,7 +69,6 @@ struct RawOptions {
     magic_number: RawMagicNumber,
     secret_in_debug: RawSecretInDebug,
     comment_without_why: RawCommentWithoutWhy,
-    chat_residue: RawChatResidue,
 }
 
 #[derive(Deserialize, Default)]
@@ -91,12 +87,6 @@ struct RawSecretInDebug {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct RawCommentWithoutWhy {
     extra_why_words: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct RawChatResidue {
-    extra_phrases: Vec<String>,
 }
 
 impl Config {
@@ -162,18 +152,7 @@ impl Config {
             exempt_callees: raw.options.magic_number.exempt_callees,
             extra_field_words: raw.options.secret_in_debug.extra_field_words,
             extra_why_words: raw.options.comment_without_why.extra_why_words,
-            extra_chat_phrases: raw.options.chat_residue.extra_phrases,
         };
-        if config
-            .options
-            .extra_chat_phrases
-            .iter()
-            .any(|phrase| phrase.trim().is_empty())
-        {
-            return Err(Error::Setup(format!(
-                "{FILE_NAME}: `[options.chat-residue] extra-phrases` has an empty phrase, which would match every comment; remove it or write the phrase"
-            )));
-        }
         config.explanations_optional = raw.require_why_and_fix == Some(false);
         Ok(config)
     }
@@ -246,17 +225,6 @@ mod tests {
             .to_string();
         assert!(error.contains("core rule"), "says why: {error}");
         assert!(error.contains("lint-allow"), "says what to do: {error}");
-    }
-
-    #[test]
-    fn chat_residue_phrases_are_read_and_an_empty_one_is_an_error() {
-        let config = parse("[options.chat-residue]\nextra-phrases = [\"aqui está\"]\n")
-            .expect("valid phrases parse");
-        assert_eq!(config.options.extra_chat_phrases, ["aqui está"], "phrases");
-        let error = parse("[options.chat-residue]\nextra-phrases = [\" \"]\n")
-            .expect_err("an empty phrase matches everything")
-            .to_string();
-        assert!(error.contains("extra-phrases"), "names the key: {error}");
     }
 
     #[test]

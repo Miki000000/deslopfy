@@ -47,14 +47,7 @@ struct PlainComment {
     text: String,
 }
 
-pub fn check(
-    cx: &mut Findings<'_>,
-    root: &SyntaxNode,
-    file_stem: &str,
-    extra_why: &[String],
-    extra_chat: &[String],
-) {
-    chat_residue(cx, root, extra_chat);
+pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
     let mut plain = Vec::new();
     for tok in root
@@ -422,106 +415,4 @@ const fn is_code_only(kind: SyntaxKind) -> bool {
             | SyntaxKind::IMPL
             | SyntaxKind::USE
     )
-}
-
-/// Openers of an assistant's answer, in a `//` comment. Whole phrases, matched at the start of a
-/// comment line: `here is the` is chat, `we hold the lock because` is not.
-const CHAT_PHRASES: [&str; 12] = [
-    "here's",
-    "here is the",
-    "let me",
-    "i've",
-    "i'll",
-    "i have added",
-    "feel free to",
-    "hope this helps",
-    "as an ai",
-    "key changes:",
-    "explanation:",
-    "certainly",
-];
-/// The narrower list for docs, where `here's an example` and `feel free to open an issue` are
-/// ordinary prose: only first person and the rest of the chat.
-const CHAT_DOC_PHRASES: [&str; 8] = [
-    "i've",
-    "i'll",
-    "i have added",
-    "let me",
-    "hope this helps",
-    "as an ai",
-    "key changes:",
-    "updated function",
-];
-/// Closing lines of a chat answer, which sit after the code, not at the start of a line.
-const CHAT_ANYWHERE: [&str; 2] = ["hope this helps", "as an ai"];
-
-const CHAT_MSG: &str = "this comment is the chat assistant talking to its user, pasted into the code, which shows nobody reread the file; delete it";
-
-/// Lowercased with Unicode rules (so `AQUI ESTÁ` meets `aqui está`), curly quotes straightened,
-/// and the punctuation that ends a clause cut off each word.
-fn chat_words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .replace(['\u{2019}', '\u{2018}'], "'")
-        .split_whitespace()
-        .map(|word| {
-            word.trim_matches(|ch: char| {
-                matches!(ch, ',' | '.' | '!' | ';' | '(' | ')' | '"' | '*')
-            })
-            .to_owned()
-        })
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
-fn chat_residue(cx: &mut Findings<'_>, root: &SyntaxNode, extra: &[String]) {
-    let extra: Vec<Vec<String>> = extra.iter().map(|phrase| chat_words(phrase)).collect();
-    for tok in root
-        .descendants_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .filter(is_comment)
-    {
-        let raw = tok.text();
-        let is_doc = is_doc(raw);
-        if !is_doc && super::is_allow(raw) {
-            continue;
-        }
-        let builtin: &[&str] = if is_doc {
-            &CHAT_DOC_PHRASES
-        } else {
-            &CHAT_PHRASES
-        };
-        let phrases: Vec<Vec<String>> = builtin
-            .iter()
-            .map(|phrase| chat_words(phrase))
-            .chain(extra.iter().filter(|_| !is_doc).cloned())
-            .collect();
-        let body = if raw.starts_with("/*") {
-            block_text(raw)
-        } else {
-            raw.trim_start_matches(['/', '!']).to_owned()
-        };
-        let found = body.lines().any(|line| {
-            let words = chat_words(line.trim_start_matches(['*', ' ']));
-            phrases.iter().any(|phrase| {
-                let anywhere = CHAT_ANYWHERE
-                    .iter()
-                    .any(|known| chat_words(known) == *phrase);
-                let same = |window: &[String]| {
-                    window.len() == phrase.len()
-                        && window.iter().zip(phrase).all(|(word, want)| {
-                            word == want || word.strip_suffix(':') == Some(want.as_str())
-                        })
-                };
-                words.get(..phrase.len()).is_some_and(same)
-                    || anywhere && words.windows(phrase.len()).any(same)
-            })
-        });
-        if found {
-            cx.at(
-                tok.text_range().start().into(),
-                "chat-residue",
-                CHAT_MSG.into(),
-            );
-        }
-    }
 }

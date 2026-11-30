@@ -9,15 +9,12 @@
 
 ### Added
 - `silenced-dead-code` (opt-in): `allow`/`expect` of `dead_code` or an `unused_*` lint, a `cfg_attr` that silences it in one build only (the message says to put `#[cfg(not(C))]` on the item), or an item named with a leading `_`. Only lints that mean unused code count (`unused_imports`, `unused_variables`, ..., not `unused_must_use`); extern blocks, `#[used]`/`#[link_section]`, `#[doc(hidden)]` items, reachable `pub` items and `include!` modules are exempt, and a name shared by two functions gets the neutral message. The message comes from how the item is used: the allow suppresses nothing (the item is used in production code, or is `pub` and reachable from a library root, or a `#[macro_use]` crate whose macros are called), the item is only used by tests (`#[cfg(test)]`), its module is compiled twice (lib and bin) and the bin never uses it, a method whose name may be std's gets a neutral message, or the item is dead.
-- `placeholder-literal` (opt-in): a string of placeholder text (a one-word `your-api-key-here`, `changeme`, `lorem ipsum`, or `replace me` as the whole string; not UI text such as "Enter your password here") or one that is only a reserved `example.com`/`.org`/`.net` URL; tests, `examples/`, docs and clap `help`/`about` are exempt.
-- `chat-residue` (opt-in): a comment that is the chat assistant talking (`here's the updated`, `let me`, `i've added`); whole phrases at the start of a comment line, a narrower list in docs. `[options.chat-residue] extra-phrases` adds phrases of your language for `//` comments, not docs (compared with Unicode lowercasing).
 - Fixture harness: `//~ rule: some words` requires the finding's message to contain the text, so a rule that words its message by case can be tested per case (a line without `:` still checks only the rule).
 - `partial-cmp-unwrap` (opt-in): `partial_cmp(..)` with `unwrap`/`expect` or a constant fallback inside a `sort_by`, `max_by`-style comparator; use `total_cmp` or `cmp`.
 
 ### Fixed
 - `fixed-temp-path` counts `tempfile` as a marker only as the crate in a path (`tempfile::tempdir()`), not a user's own `tempfile()` helper.
-- `placeholder-literal` no longer reads UI hints such as "Insert text here" as placeholders: `insert … here` counts only as one word (`insert-key-here`) or inside `<>`.
-- `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it (`lint-allow(placeholder-literal)` is not deferred work).
+- `deferral-phrase` reads only the reason of a `lint-allow` comment, not the rule name in it.
 - `result-to-default` skips `unwrap_or_else` closures that never return (`process::exit`, `process::abort`, `panic!`, a `-> !` function).
 - `result-to-default` and the `.ok()` check skip `benches/` and `build.rs` outside `src/` (`src/build.rs` and `src/cmd/build.rs` are still linted).
 - `result-to-default` has a second message when the closure logs its error, since the value is still made up but the failure leaves a trace.

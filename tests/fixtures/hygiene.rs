@@ -383,9 +383,9 @@ mod ui {
 
 //@ file: src/allow_comments.rs
 fn allowed() {
-    // lint-allow(placeholder-literal): the detector must spell the phrases it looks for
+    // lint-allow(swallowed-error): the socket is already closed, so nobody is left to tell
     let phrase = "x";
-    // lint-allow(placeholder-literal): this is only a placeholder until the real one lands //~ deferral-phrase
+    // lint-allow(swallowed-error): this is only a placeholder until the real one lands //~ deferral-phrase
     let other = "y";
 }
 

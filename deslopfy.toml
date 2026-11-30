@@ -3,8 +3,6 @@
 magic-number = "on"
 comment-without-why = "on"
 partial-cmp-unwrap = "on"
-chat-residue = "on"
-placeholder-literal = "on"
 silenced-dead-code = "on"
 
 [paths]
