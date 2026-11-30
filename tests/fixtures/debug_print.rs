@@ -12,6 +12,9 @@ fn main() {
     println!("{:?}", value); //~ debug-print-leftover
     println!("{:#?}", value); //~ debug-print-leftover
     println!("{x:#?}"); //~ debug-print-leftover
+    println!("DEBUG x = {:?}", x); //~ debug-print-leftover
+    println!("debug value {}", x); //~ debug-print-leftover
+    let y = dbg!(x); //~ debug-print-leftover
 }
 
 //@ file: src/branches.rs
@@ -51,6 +54,7 @@ fn shown() {
 
 #[test]
 fn in_a_test() {
+    dbg!(1);
     println!("here");
     println!("{value:?}");
 }

@@ -1,7 +1,7 @@
 //! Rules about what code and comments say about themselves: leftovers, notes to the reviewer,
 //! lint attributes that are too wide, tests that prove nothing.
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasGenericParams as _, HasName as _};
 use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::Findings;
@@ -229,7 +229,8 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize, exampl
     if is_deferral(cx, tok, &text, &raw, example) {
         cx.at(offset, "deferral-phrase", DEFERRAL_MSG.into());
     }
-    if is_narrative(&text, &raw, is_doc) {
+    let in_test = tok.parent().is_some_and(|parent| cx.in_test(&parent));
+    if is_narrative(&text, &raw, is_doc, in_test) {
         cx.at(
             offset,
             "narrative-comment",
@@ -285,16 +286,37 @@ fn is_deferral(
         || (is_doc && says_item_unimplemented(&sentences_of(tok, raw)))
 }
 
-/// A request told as history, unlike one that names who asked (`.. by the client`).
+const EDIT_VERBS: [&str; 8] = [
+    "added",
+    "changed",
+    "removed",
+    "renamed",
+    "updated",
+    "moved",
+    "fixed",
+    "refactored",
+];
+
+/// A request told as history: the comment also names an edit, or says who asked (`by ..`,
+/// `in review`). A bare request only describes what the code does.
 fn says_as_requested(text: &[String]) -> bool {
     text.windows(2).enumerate().any(|(index, pair)| {
-        pair == ["as", "requested"] && text.get(index + 2).is_none_or(|next| next != "by")
+        pair == ["as", "requested"]
+            && (text.iter().any(|word| EDIT_VERBS.contains(&word.as_str()))
+                || text
+                    .get(index + 2)
+                    .is_some_and(|next| next == "by" || next == "in"))
     })
+}
+
+/// `Previously ..` in a test explains the bug it guards, and `.. would ..` describes the old behaviour.
+fn explains_old_bug(text: &[String], in_test: bool) -> bool {
+    opens_with(text, &["previously"]) && (in_test || text.iter().any(|word| word == "would"))
 }
 
 /// Edit history. In a `//` comment the phrases that also describe behaviour (`no longer`,
 /// `changed to`) count only at the start; `fixed:` counts only as the label that opens it.
-fn is_narrative(text: &[String], raw: &str, is_doc: bool) -> bool {
+fn is_narrative(text: &[String], raw: &str, is_doc: bool, in_test: bool) -> bool {
     if says_as_requested(text) {
         return true;
     }
@@ -302,6 +324,9 @@ fn is_narrative(text: &[String], raw: &str, is_doc: bool) -> bool {
         return DOC_NARRATIVE_PHRASES
             .iter()
             .any(|phrase| has_phrase(text, phrase));
+    }
+    if explains_old_bug(text, in_test) {
+        return false;
     }
     NARRATIVE_ANYWHERE
         .iter()
@@ -615,6 +640,29 @@ fn def_scope(name: &ast::Name) -> Option<DefScope> {
     }
 }
 
+const FORMAT_WORDS: [&str; 4] = ["legacy", "format", "protocol", "api"];
+
+/// A doc that names the same version (`v1`) or calls the item a format, protocol or API says the
+/// suffix is the version of that format, not an old copy.
+fn doc_names_format(name: &ast::Name, suffix: Option<&str>) -> bool {
+    let Some(item) = name.syntax().parent() else {
+        return false;
+    };
+    let version = suffix
+        .unwrap_or_default()
+        .trim_start_matches('_')
+        .to_ascii_lowercase();
+    item.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::OUTER_DOC_COMMENT)
+        .map(|tok| tok.text().to_ascii_lowercase())
+        .any(|doc| {
+            words(&doc)
+                .iter()
+                .any(|word| *word == version || FORMAT_WORDS.contains(&word.as_str()))
+        })
+}
+
 fn version_suffixes(cx: &mut Findings<'_>, root: &SyntaxNode) {
     let defined: Vec<(DefScope, ast::Name)> = root
         .descendants()
@@ -630,7 +678,9 @@ fn version_suffixes(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let Some(stem) = version_stem(text) else {
             continue;
         };
-        if known.contains(&(scope, stem.to_owned())) {
+        if known.contains(&(scope, stem.to_owned()))
+            && !doc_names_format(name, text.get(stem.len()..))
+        {
             cx.at(
                 start(name.syntax()),
                 "version-suffix-ident",
@@ -780,6 +830,26 @@ fn signature_is_imposed(function: &ast::Fn) -> bool {
     in_trait || foreign || framework || cfg_gated_body
 }
 
+/// A parameter typed by a generic of its own function (`_f: F`, `_f: &F`) is there for the bound it checks.
+fn is_generic_typed(function: &ast::Fn, param: &ast::Param) -> bool {
+    let mut ty = param.ty();
+    while let Some(ast::Type::RefType(reference)) = ty {
+        ty = reference.ty();
+    }
+    let Some(ast::Type::PathType(path)) = ty else {
+        return false;
+    };
+    let Some(ident) = path.path().and_then(|path| path.as_single_name_ref()) else {
+        return false;
+    };
+    function.generic_param_list().is_some_and(|list| {
+        list.generic_params().any(|generic| {
+            matches!(&generic, ast::GenericParam::TypeParam(found)
+                if found.name().is_some_and(|name| name.text() == ident.text()))
+        })
+    })
+}
+
 fn unused_underscore_params(cx: &mut Findings<'_>, root: &SyntaxNode, facts: &CrateFacts) {
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let Some(fn_name) = function.name().map(|name| name.text().to_owned()) else {
@@ -800,6 +870,9 @@ fn unused_underscore_params(cx: &mut Findings<'_>, root: &SyntaxNode, facts: &Cr
             let Some(name) = pat.name().filter(|name| name.text().starts_with('_')) else {
                 continue;
             };
+            if is_generic_typed(&function, &param) {
+                continue;
+            }
             cx.at(
                 start(name.syntax()),
                 "unused-underscore-param",
@@ -813,6 +886,7 @@ const DEBUG_PRINT_RULE: &str = "debug-print-leftover";
 const PRINT_MACROS: [&str; 4] = ["print", "println", "eprint", "eprintln"];
 const HERE_MARKERS: [&str; 3] = ["here", "here!", "got here"];
 const DEBUG_PREFIXES: [&str; 2] = ["debug", "xxx"];
+const DEBUG_WORD: &str = "debug";
 
 fn is_example_or_bench(path: &str) -> bool {
     ["examples/", "benches/"]
@@ -840,17 +914,22 @@ fn is_bare_debug_dump(format: &str) -> bool {
 /// `debug: ..`, a second marker word of the same kind, or `[debug] ..`: a label a person puts to find a line.
 fn has_debug_label(format: &str) -> bool {
     let text = format.trim_start();
-    DEBUG_PREFIXES.iter().any(|label| {
-        let lower = text.to_lowercase();
-        let wanted = *label;
-        lower
-            .strip_prefix(wanted)
-            .is_some_and(|rest| rest.starts_with(':'))
-            || lower
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_prefix(wanted))
-                .is_some_and(|rest| rest.starts_with(']'))
-    })
+    let opens_with_word = text
+        .to_lowercase()
+        .strip_prefix(DEBUG_WORD)
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric()));
+    opens_with_word
+        || DEBUG_PREFIXES.iter().any(|label| {
+            let lower = text.to_lowercase();
+            let wanted = *label;
+            lower
+                .strip_prefix(wanted)
+                .is_some_and(|rest| rest.starts_with(':'))
+                || lower
+                    .strip_prefix('[')
+                    .and_then(|rest| rest.strip_prefix(wanted))
+                    .is_some_and(|rest| rest.starts_with(']'))
+        })
 }
 
 /// Inside an `if`, a `match` arm or a `let .. else`: the code chose to print, as for a
@@ -870,6 +949,18 @@ fn in_branch(node: &SyntaxNode) -> bool {
 /// its author wanted while working on the code, left in production.
 fn debug_prints(cx: &mut Findings<'_>, root: &SyntaxNode) {
     for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+        let is_dbg = mac
+            .path()
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| name.text() == "dbg");
+        if is_dbg && !cx.in_test(mac.syntax()) {
+            cx.at(
+                start(mac.syntax()),
+                DEBUG_PRINT_RULE,
+                "`dbg!` is a debugging aid that prints on every run; remove it".into(),
+            );
+            continue;
+        }
         let named = mac
             .path()
             .and_then(|path| path.segment()?.name_ref())

@@ -79,7 +79,7 @@ fn narrative() {
     run();
     // changed to a vec, because order matters //~ narrative-comment
     run();
-    // as requested, the list is sorted //~ narrative-comment
+    // as requested in review, the list is sorted //~ narrative-comment
     run();
     // fixed: off by one, because slices are half open //~ narrative-comment
     run();
@@ -119,7 +119,11 @@ fn narrative() {
     run();
     // the field is length-prefixed: u32, then the bytes
     run();
-    // as requested by the client, the list is sorted
+    // as requested by the client, the list is sorted //~ narrative-comment
+    // bind the key as requested
+    // added the sort as requested //~ narrative-comment
+    // Previously, attempting to bind a value would panic if it was out of range.
+    // Previously, the parser kept the old name. //~ narrative-comment
     run();
 }
 
@@ -141,7 +145,7 @@ fn doc_narrative() {}
 fn doc_loose_words() {}
 
 mod docs {
-    //! as requested, this module is temporary //~ narrative-comment
+    //! as requested in review, this module is temporary //~ narrative-comment
 }
 
 fn names() {
@@ -258,6 +262,15 @@ impl Widget {
 impl Other {
     fn named_twice(_b: u8) {}
 }
+
+fn assert_send<F: Send>(_f: F) {}
+fn assert_ref<F: Send>(_f: &F) {}
+fn not_generic<F: Send>(_f: u8, other: F) {} //~ unused-underscore-param
+fn missing_rt<T>(_unused: T) -> ! { loop {} }
+
+/// Installation using the legacy v1 manifest format.
+fn update_v1() {}
+fn update() {}
 
 fn registered(_event: u8) {}
 
@@ -380,3 +393,9 @@ fn connect() {}
 fn connect_v6() {}
 fn listen_v4() {}
 fn listen() {}
+
+#[test]
+fn previously_in_a_test() {
+    // Previously, ripgrep compiled this pattern wrongly.
+    run();
+}
