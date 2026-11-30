@@ -4,6 +4,7 @@ magic-number = "on"
 comment-without-why = "on"
 partial-cmp-unwrap = "on"
 silenced-dead-code = "on"
+step-comment = "on"
 
 [paths]
 # fixtures are snippets that violate rules on purpose

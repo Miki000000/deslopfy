@@ -48,6 +48,7 @@ struct PlainComment {
 }
 
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
+    step_comments(cx, root);
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
     let mut plain = Vec::new();
     for tok in root
@@ -415,4 +416,52 @@ const fn is_code_only(kind: SyntaxKind) -> bool {
             | SyntaxKind::IMPL
             | SyntaxKind::USE
     )
+}
+
+const STEP_MSG: &str = "this function narrates its steps in numbered comments, which go stale on the first edit; extract each step into a function with a name that says it";
+
+/// The number a `// 1.`, `// 2)`, `// 3:` or `// Step 4:` comment counts, unless it points at a
+/// spec or an algorithm (`RFC`, `§`, `step 3 of ..`), where the numbering is not the author's.
+fn step_number(comment: &str) -> Option<u32> {
+    let text = comment.trim_start_matches('/').trim().to_lowercase();
+    if text.contains("rfc") || text.contains('§') {
+        return None;
+    }
+    let numbered = text
+        .strip_prefix("step")
+        .map_or(text.as_str(), str::trim_start);
+    let digits: String = numbered.chars().take_while(char::is_ascii_digit).collect();
+    let rest = numbered.get(digits.len()..)?;
+    let own_step = rest.starts_with(['.', ')', ':']);
+    let of_algorithm = rest.trim_start().starts_with("of ");
+    (own_step && !of_algorithm).then(|| digits.parse().ok())?
+}
+
+/// Two `//` comments of one function that count on from each other: `1.` then `2.`.
+fn step_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    let mut by_fn: BTreeMap<usize, Vec<(usize, u32)>> = BTreeMap::new();
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::COMMENT && tok.text().starts_with("//"))
+    {
+        let owner = tok
+            .parent_ancestors()
+            .find(|node| node.kind() == SyntaxKind::FN)
+            .map(|function| usize::from(function.text_range().start()));
+        if let (Some(owner), Some(number)) = (owner, step_number(tok.text())) {
+            by_fn
+                .entry(owner)
+                .or_default()
+                .push((tok.text_range().start().into(), number));
+        }
+    }
+    for steps in by_fn.values() {
+        let first = steps
+            .windows(2)
+            .find(|pair| matches!(pair, [(_, one), (_, two)] if *two == one + 1));
+        if let Some([(offset, _), _]) = first {
+            cx.at(*offset, "step-comment", STEP_MSG.into());
+        }
+    }
 }
