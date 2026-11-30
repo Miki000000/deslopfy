@@ -12,6 +12,22 @@ fn injectable(name: &str, dir: &str) {
     apart.arg(format!("echo {}", name)); //~ shell-format
 }
 
+fn forms(f: &str) {
+    let cmd = format!("ls {f}"); //~ shell-format
+    let a = Command::new("sh").arg("-c").arg(&cmd).status();
+    let full = Command::new("/bin/sh").arg("-c").arg(format!("ls {f}")).status(); //~ shell-format
+    let bash = Command::new("/bin/bash").arg("-c").arg(format!("ls {f}")).status(); //~ shell-format
+    let env = Command::new("/usr/bin/env").arg("bash").arg("-c").arg(format!("ls {f}")).status(); //~ shell-format
+}
+
+fn clean_forms(f: &str) {
+    let lit = Command::new("sh").arg("-c").arg(format!("echo {}", 1)).status();
+    let named = Command::new("sh").arg("-c").arg(format!("echo {HOME} {}", ROOT)).status();
+    let cmd = format!("ls {f}");
+    let unused = Command::new("sh").arg("-c").arg("ls").status();
+    let env = Command::new("/usr/bin/env").arg("python").arg("-c").arg(format!("{f}")).status();
+}
+
 fn clean(name: &str) {
     let direct = Command::new("rm").arg("-rf").arg(name).status();
     let fixed = Command::new("sh").arg("-c").arg("ls").status();

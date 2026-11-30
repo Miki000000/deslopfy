@@ -73,9 +73,10 @@ const COMPARISONS: [&str; 4] = ["=", "<>", "!=", "LIKE"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "cmd", "powershell"];
 const SHELL_FLAGS: [&str; 4] = ["-c", "/C", "/c", "-Command"];
 const STRING_CONVERSIONS: [&str; 3] = ["to_string", "into", "to_owned"];
-const LABEL_WORDS: [&str; 8] = [
-    "name", "env", "var", "url", "path", "header", "prompt", "label",
+const LABEL_WORDS: [&str; 11] = [
+    "name", "env", "var", "url", "path", "header", "prompt", "label", "group", "field", "param",
 ];
+const ENV_PROGRAM: &str = "env";
 
 pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
     let root = file.tree();
@@ -252,7 +253,7 @@ fn sql_in_format(cx: &mut Findings<'_>, root: &SyntaxNode, trusted: &[String]) {
             continue;
         };
         if (is_sql(&literal) || is_sql_fragment(&literal))
-            && interpolates_value(&literal, &args)
+            && interpolates_value(&literal, &args, is_sql_text)
             && !in_trusted_wrapper(&mac, trusted)
             && !cx.in_test(mac.syntax())
         {
@@ -337,7 +338,7 @@ fn shell_in_format(cx: &mut Findings<'_>, root: &SyntaxNode) {
         let Some((literal, args)) = format_parts(&mac) else {
             continue;
         };
-        if interpolates_value(&literal, &args) && runs_shell(&mac).is_some() {
+        if interpolates_value(&literal, &args, is_constant) && runs_shell(&mac).is_some() {
             cx.at(
                 start(mac.syntax()),
                 SHELL_RULE,
@@ -347,15 +348,59 @@ fn shell_in_format(cx: &mut Findings<'_>, root: &SyntaxNode) {
     }
 }
 
-/// Whether the `format!` is an argument of a `Command::new(<shell>)` that gets a `-c` flag.
-fn runs_shell(mac: &ast::MacroCall) -> Option<()> {
-    let call = mac
+/// A literal or a `SCREAMING_CASE` path: nothing a caller can choose.
+fn is_constant(value: &ast::Expr) -> bool {
+    matches!(value, ast::Expr::Literal(_)) || is_sql_text(value)
+}
+
+/// The `.arg(..)` call the `format!` is passed to, directly or through `let cmd = format!(..)`.
+fn arg_call(mac: &ast::MacroCall) -> Option<ast::MethodCallExpr> {
+    let is_arg = |call: &ast::MethodCallExpr| {
+        call.name_ref()
+            .is_some_and(|name| ["arg", "args"].contains(&name.text()))
+    };
+    if let Some(call) = mac
         .syntax()
         .ancestors()
-        .find_map(ast::MethodCallExpr::cast)?;
-    if !["arg", "args"].contains(&call.name_ref()?.text()) {
-        return None;
+        .find_map(ast::MethodCallExpr::cast)
+        .filter(is_arg)
+    {
+        return Some(call);
     }
+    let (ident, _) = named_value(&mac.syntax().parent()?.parent()?)?;
+    let name = ident.text().to_string();
+    let fn_node = mac
+        .syntax()
+        .ancestors()
+        .find(|n| n.kind() == SyntaxKind::FN)?;
+    let after = mac.syntax().text_range().end();
+    fn_node
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| call.syntax().text_range().start() >= after)
+        .filter(is_arg)
+        .find(|call| {
+            call.arg_list().is_some_and(|list| {
+                list.syntax().descendants().any(|node| {
+                    ast::PathExpr::cast(node).is_some_and(|path| {
+                        path_name(&path).as_deref() == Some(name.as_str())
+                            && flow::let_init(&path)
+                                .is_some_and(|init| init.syntax().text_range().end() == after)
+                    })
+                })
+            })
+        })
+}
+
+/// The literal given to the `.arg(..)` right after `Command::new(..)`.
+fn first_arg(root: &ast::CallExpr) -> Option<String> {
+    let call = ast::MethodCallExpr::cast(root.syntax().parent()?)?;
+    string_value(&call.arg_list()?.args().next()?)
+}
+
+/// Whether the `format!` is an argument of a `Command::new(<shell>)` that gets a `-c` flag.
+fn runs_shell(mac: &ast::MacroCall) -> Option<()> {
+    let call = arg_call(mac)?;
     let root = flow::chain_of(call.syntax()).root?;
     let ast::Expr::PathExpr(callee) = root.expr()? else {
         return None;
@@ -365,20 +410,25 @@ fn runs_shell(mac: &ast::MacroCall) -> Option<()> {
         return None;
     }
     let program = string_value(&root.arg_list()?.args().next()?)?;
-    if !SHELLS.contains(&program.as_str()) {
-        return None;
-    }
+    let program = program.rsplit('/').next().unwrap_or_default();
     let scope = call
         .syntax()
         .ancestors()
         .find(|node| node.kind() == SyntaxKind::FN)
         .unwrap_or_else(|| call.syntax().clone());
-    scope
+    let texts: Vec<String> = scope
         .descendants()
         .filter_map(ast::Literal::cast)
         .filter_map(|literal| literal_text(&literal))
-        .any(|text| SHELL_FLAGS.contains(&text.as_str()))
-        .then_some(())
+        .collect();
+    let shell_named = SHELLS.contains(&program)
+        || (program == ENV_PROGRAM
+            && first_arg(&root).is_some_and(|arg| SHELLS.contains(&arg.as_str())));
+    (shell_named
+        && texts
+            .iter()
+            .any(|text| SHELL_FLAGS.contains(&text.as_str())))
+    .then_some(())
 }
 
 fn literal_text(literal: &ast::Literal) -> Option<String> {
@@ -401,9 +451,10 @@ fn hardcoded_secrets(cx: &mut Findings<'_>, root: &SyntaxNode, extra_words: &[St
             continue;
         };
         let name = ident.text().to_string();
-        if names_secret(&name.to_ascii_lowercase(), Holds::Text, extra_words)
+        if names_secret(&name.to_ascii_lowercase(), Holds::Other, extra_words)
             && !names_a_label(&name.to_ascii_lowercase())
-            && secret_literal(&value).is_some_and(|text| looks_like_value(&text))
+            && secret_literal(&value)
+                .is_some_and(|text| looks_like_value(&text) && !names_itself(&text, &name))
             && !cx.in_test(&node)
         {
             cx.at(
@@ -464,6 +515,22 @@ fn looks_like_value(text: &str) -> bool {
     !text.is_empty()
         && !is_const_name(text)
         && !text.contains(|ch: char| ch.is_whitespace() || ch == '{' || ch == '<')
+}
+
+/// An identifier, a key path or the name repeated: what the name refers to, not a credential.
+fn names_itself(text: &str, name: &str) -> bool {
+    let squash = |word: &str| {
+        word.chars()
+            .filter(|ch| !matches!(ch, '_' | '-'))
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let one_word = text.chars().all(|ch| ch.is_ascii_lowercase());
+    let key_path = text.contains(['.', '/'])
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '_' | '-'));
+    one_word || key_path || squash(text) == squash(name)
 }
 
 /// A last word that makes the name label something about a secret, not hold one: `cookie_name`.
@@ -588,10 +655,10 @@ fn inline_names(text: &str) -> Vec<String> {
     names
 }
 
-fn interpolates_value(text: &str, args: &[ast::Expr]) -> bool {
+fn interpolates_value(text: &str, args: &[ast::Expr], harmless: fn(&ast::Expr) -> bool) -> bool {
     let values: Vec<(Option<String>, ast::Expr)> = args.iter().map(argument_value).collect();
     let bound = |name: &str| values.iter().any(|(key, _)| key.as_deref() == Some(name));
-    values.iter().any(|(_, value)| !is_sql_text(value))
+    values.iter().any(|(_, value)| !harmless(value))
         || inline_names(text)
             .iter()
             .any(|name| !is_const_name(name) && !bound(name))
