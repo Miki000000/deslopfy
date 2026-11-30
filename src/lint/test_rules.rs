@@ -125,7 +125,7 @@ fn is_ok_literal(expr: &ast::Expr) -> bool {
 
 fn failure_point(node: &SyntaxNode) -> bool {
     if is_assertion(node) {
-        return true;
+        return !ast::MacroCall::cast(node.clone()).is_some_and(|mac| always_holds(&mac));
     }
     if let Some(mac) = ast::MacroCall::cast(node.clone()) {
         return macro_name(&mac).is_some_and(|name| HAND_PANICS.contains(&name.as_str()));
@@ -289,6 +289,71 @@ fn comparison(mac: &ast::MacroCall) -> Option<(ast::Expr, ast::Expr)> {
     }
 }
 
+/// An `assert!` whose condition is `true` whatever its operands are: `x || true`, `!(x && false)`.
+fn always_holds(mac: &ast::MacroCall) -> bool {
+    let named_assert =
+        macro_name(mac).is_some_and(|name| name.trim_start_matches("debug_") == "assert");
+    if !named_assert {
+        return false;
+    }
+    let Body::Parsed(expansion) = macros::expand(mac, None) else {
+        return false;
+    };
+    expansion
+        .root
+        .descendants()
+        .find_map(ast::ArrayExpr::cast)
+        .and_then(|args| args.exprs().next())
+        .is_some_and(|condition| fixed_truth(&condition) == Some(true))
+}
+
+/// The value of a boolean expression that its literals decide alone, as `||` and `&&`
+/// short-circuit: `x || true` is `true` and `x && false` is `false`, whatever `x` is.
+fn fixed_truth(expr: &ast::Expr) -> Option<bool> {
+    if let ast::Expr::Literal(literal) = expr {
+        return match literal.kind() {
+            ast::LiteralKind::Bool(value) => Some(value),
+            ast::LiteralKind::String(_)
+            | ast::LiteralKind::ByteString(_)
+            | ast::LiteralKind::CString(_)
+            | ast::LiteralKind::IntNumber(_)
+            | ast::LiteralKind::FloatNumber(_)
+            | ast::LiteralKind::Char(_)
+            | ast::LiteralKind::Byte(_) => None,
+        };
+    }
+    if let ast::Expr::ParenExpr(paren) = expr {
+        return fixed_truth(&paren.expr()?);
+    }
+    if let ast::Expr::PrefixExpr(prefix) = expr {
+        return (prefix.op_kind() == Some(ast::UnaryOp::Not))
+            .then(|| fixed_truth(&prefix.expr()?).map(|value| !value))
+            .flatten();
+    }
+    let ast::Expr::BinExpr(joined) = expr else {
+        return None;
+    };
+    let (left, right) = (
+        joined.lhs().and_then(|side| fixed_truth(&side)),
+        joined.rhs().and_then(|side| fixed_truth(&side)),
+    );
+    match joined.op_kind()? {
+        ast::BinaryOp::LogicOp(ast::LogicOp::Or) => match (left, right) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        ast::BinaryOp::LogicOp(ast::LogicOp::And) => match (left, right) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        ast::BinaryOp::ArithOp(_) | ast::BinaryOp::CmpOp(_) | ast::BinaryOp::Assignment { .. } => {
+            None
+        }
+    }
+}
+
 /// Literals joined by arithmetic: a value fixed at compile time.
 fn constant(expr: &ast::Expr) -> bool {
     if matches!(expr, ast::Expr::Literal(_)) {
@@ -324,6 +389,14 @@ fn place(expr: &ast::Expr) -> bool {
 }
 
 fn tautology(cx: &mut Findings<'_>, mac: &ast::MacroCall) {
+    if always_holds(mac) {
+        cx.at(
+            start(mac.syntax()),
+            "tautological-assert",
+            "this condition is always true (`|| true`, `&& false` under `!`), so the assertion cannot fail; drop the constant so the real check decides".into(),
+        );
+        return;
+    }
     let Some((left, right)) = comparison(mac) else {
         return;
     };

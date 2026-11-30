@@ -257,7 +257,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "narrative-comment",
         Tier::Default,
-        "a comment narrating an edit (\"now uses\", \"previously\"); delete it, git has the history",
+        "a comment narrating an edit (\"now uses\", \"previously\", \"Changed from\"); delete it, git has the history",
         "a comment that narrates an edit is history the code does not need",
         "delete it, git has the history",
     )
@@ -300,7 +300,7 @@ pub const RULES: [RuleInfo; 42] = [
     rule(
         "tautological-assert",
         Tier::Core,
-        "an assert comparing a value with itself; compare with an independently known value",
+        "an assert comparing a value with itself, or whose condition is always true (`|| true`); compare with an independently known value",
         "an assert comparing a value with itself always passes",
         "compare with an independently known value",
     ),

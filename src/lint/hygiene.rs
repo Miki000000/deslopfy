@@ -32,12 +32,30 @@ const STRING_PHRASES: [&[&str]; 2] = [
 const DEFERRAL_WORDS: [&str; 3] = ["stub", "placeholder", "dummy"];
 const TEMPORARY_NOUNS: [&str; 4] = ["fix", "workaround", "solution", "hack"];
 /// A comment that tells the history of an edit instead of the reason for the code.
-const NARRATIVE_PHRASES: [&[&str]; 5] = [
+const NARRATIVE_PHRASES: [&[&str]; 6] = [
     &["now", "uses"],
+    &["to", "fix", "the", "bug"],
     &["previously"],
     &["no", "longer"],
     &["changed", "to"],
     &["as", "requested"],
+];
+/// The same history, told by a comment that opens with the edit: `Added this to fix ..`,
+/// `Changed from i32 to i64`. Only at the start, where `added entries`, `updated to the cursor`
+/// or `fixed size` describe the code instead.
+const EDIT_LOG_OPENINGS: [&[&str]; 12] = [
+    &["added", "this"],
+    &["added", "it"],
+    &["added", "to", "fix"],
+    &["changed", "from"],
+    &["changed", "this"],
+    &["updated", "to", "use"],
+    &["updated", "this"],
+    &["fixed", "the", "bug"],
+    &["fixed", "a", "bug"],
+    &["refactored"],
+    &["moved", "from"],
+    &["moved", "here"],
 ];
 /// Docs say what an item is, so only phrases that cannot be anything else count there: a doc may
 /// legitimately say a thing was `previously` something, or `no longer` does a thing.
@@ -98,6 +116,10 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>, pat
 
 fn start(node: &SyntaxNode) -> usize {
     node.text_range().start().into()
+}
+
+fn opens_with(text: &[String], phrase: &[&str]) -> bool {
+    text.len() >= phrase.len() && text.iter().zip(phrase).all(|(word, want)| word == want)
 }
 
 pub fn has_phrase(text: &[String], phrase: &[&str]) -> bool {
@@ -165,6 +187,10 @@ fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize) {
     let narrative = narrative_phrases
         .iter()
         .any(|phrase| has_phrase(&text, phrase))
+        || !is_doc
+            && EDIT_LOG_OPENINGS
+                .iter()
+                .any(|opening| opens_with(&text, opening))
         || raw.contains("fixed:");
     if narrative {
         cx.at(

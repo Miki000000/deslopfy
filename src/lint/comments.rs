@@ -16,7 +16,8 @@ const GENERIC: &[&str] = &[
     "function", "method", "trait", "module", "item", "default", "instance", "helper",
 ];
 const MARKERS: [&str; 4] = ["TODO", "FIXME", "XXX", "HACK"];
-const OPERATOR_WORDS: [(&str, &str); 7] = [
+/// Compound operators come before their single-character parts, which they contain.
+const OPERATOR_WORDS: [(&str, &str); 12] = [
     ("+=", " increment add "),
     ("-=", " decrement subtract "),
     ("==", " equal equals compare "),
@@ -24,6 +25,11 @@ const OPERATOR_WORDS: [(&str, &str); 7] = [
     ("&&", " and "),
     ("||", " or "),
     ("!", " not "),
+    ("*", " multiply multiplied times product "),
+    ("+", " add added plus sum "),
+    ("-", " subtract subtracted minus "),
+    ("/", " divide divided over quotient "),
+    ("%", " modulo mod remainder "),
 ];
 const WHY_WORDS: [&str; 5] = ["because", "since", "so", "otherwise", "unless"];
 /// A comment that opens with one of these states its reason by convention (a safety argument,

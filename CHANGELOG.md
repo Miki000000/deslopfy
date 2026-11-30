@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- `sql-format` reads keywords in any case (`format!("select * from users where name = '{}'", user)`); outside upper case the text must also hold a `where`, `values`, `join`, `limit`, `order`, `group`, `having`, `returning`, `*` or `=`, so UI text stays unreported.
+- `narrative-comment` reports `to fix the bug` anywhere in a comment and a comment that opens with an edit: `Added this`/`Added it`/`Added to fix`, `Changed from`/`Changed this`, `Updated to use`/`Updated this`, `Fixed the bug`/`Fixed a bug`, `Refactored`, `Moved from`/`Moved here` (not in docs).
+- `redundant-comment` reads `*`, `+`, `-`, `/` and `%` as words (`// multiply base by mult` over `base * mult`).
+- `tautological-assert` reports an `assert!`/`debug_assert!` whose condition is always true (`x || true`, `!(x && false)`, `assert!(true)`), and `test-without-assertion` no longer counts such an assert as a way for the test to fail.
 - `result-to-default` reports parsing calls that fail on bad input: `str::parse` (`s.parse::<u16>().unwrap_or(8080)`; an inferred `parse()` only when the crate has no `parse()` of its own), `std::env::var`, `T::from_str`/`from_str_radix` and the `from_*` functions of `serde_json`, `toml` and `serde_yaml`. `.parse().ok()` that keeps the `Option` stays unreported.
 - `result-to-default` reports `match call { Ok(v) => v, Err(_) => 0 }` (also through a `let` bound to the call) when the `Err` arm is a literal, a constant or binding, an empty constructor (`new`, `default`, `empty`) or `vec![]`; `Err(_) => Default::default()` stays with `swallowed-error`, and an arm that binds the error, returns, panics or calls `unreachable_unchecked()` is not reported.
 

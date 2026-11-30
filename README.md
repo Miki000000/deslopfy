@@ -58,7 +58,7 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `swallowed-error` | default | an error discarded without a log (`Err(_) => {}`, or `.ok()` keeping an `Option`); log it, propagate it or justify it |
 | `test-without-assertion` | core | a test with no point where it can fail; assert something or delete it |
 | `test-cannot-fail` | core | a test that can return before its asserts; make every path assert or panic |
-| `tautological-assert` | core | an assert comparing a value with itself; compare with an independent value |
+| `tautological-assert` | core | an assert comparing a value with itself, or an `assert!` whose condition is always true (`x || true`, `!(x && false)`); compare with an independent value. Such an assert does not count as a failure point for `test-without-assertion` |
 | `masked-test-failure` | core | an assert where an `unwrap_or*` fallback equals the expected value; use `.expect(..)` |
 | `assert-in-detached-task` | core | an assert in a spawned task never joined; join it and assert in the test |
 | `fixed-temp-path` | core | a fixed temp path in a test; use a unique per-test directory |
@@ -66,14 +66,14 @@ A tier is earned by measurement, not argument. Every new rule ships opt-in and i
 | `flattened-error` | default | `map_err` turning the error into a string; keep the error and add context |
 | `select-timer-reset` | default | `sleep`/`timeout` built inside a `select!` arm in a loop; create it before the loop |
 | `secret-in-debug` | default | a secret-named field under derived `Debug`; implement `Debug` by hand |
-| `sql-format` | default | SQL built with `format!` interpolation; bind parameters |
+| `sql-format` | default | SQL built with `format!` interpolation; bind parameters. Keywords in any case count; outside upper case the text also needs a `where`, `values`, `join`, `limit`, `order`, `group`, `having`, `returning`, `*` or `=`, so UI text such as `select a track from {source}` is not SQL |
 | `blocking-fs-probe` | default | `Path` probes (`exists`, `is_dir`) in async code; use async fs or `spawn_blocking` |
 | `cfg-test-in-production` | default | `cfg!(test)` / `#[cfg(not(test))]` in production; inject the difference |
 | `commented-out-code` | default | commented-out code; delete it |
 | `todo-marker` | default | `TODO`/`FIXME`/`XXX`/`HACK` in a comment; finish or delete |
 | `deferral-phrase` | default | wording announcing unfinished work; finish it or delete it |
-| `narrative-comment` | default | a comment narrating an edit; delete it, git has the history |
-| `redundant-comment` | default | a comment restating its code line; delete it |
+| `narrative-comment` | default | a comment narrating an edit (`now uses`, `previously`, `no longer`, `changed to`, `as requested`, `to fix the bug`, or a comment opening with `Added this`, `Changed from`, `Updated to use`, `Fixed the bug`, `Refactored`, `Moved from` and similar); delete it, git has the history |
+| `redundant-comment` | default | a comment restating its code line, operators read as words (`*` multiply, `+` add, `-` subtract, `/` divide, `%` modulo, `+=` increment, `==` equals, ..); delete it |
 | `redundant-doc` | default | a doc repeating the name or signature; state a reason or delete |
 | `version-suffix-ident` | default | `foo_v2`/`foo_old` beside `foo`; keep one |
 | `unused-underscore-param` | default | a `_x` parameter of a free fn or inherent method; remove it |

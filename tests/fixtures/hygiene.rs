@@ -57,6 +57,14 @@ fn calls_a_plain_function() { //~ test-without-assertion
 //@ file: src/app.rs
 #[test]
 fn runs_only() { run(); } //~ test-without-assertion
+#[test]
+fn asserts_or_true() { //~ test-without-assertion
+    assert!(total_damage(2, 3) > 0 || true);
+}
+#[test]
+fn asserts_or_value() {
+    assert!(total_damage(2, 3) > 0 || flag());
+}
 
 #[tokio::test]
 async fn runs_async() { run().await; } //~ test-without-assertion
@@ -180,6 +188,28 @@ fn narrative() {
     // fixed: off by one, because slices are half open //~ narrative-comment
     run();
     // the cache is used since reads are slow
+    run();
+    // Added this to fix the bug //~ narrative-comment
+    run();
+    // Changed from i32 to i64 //~ narrative-comment
+    run();
+    // Updated to use the new API //~ narrative-comment
+    run();
+    // Fixed the bug where the queue skipped a track //~ narrative-comment
+    run();
+    // Refactored into two passes //~ narrative-comment
+    run();
+    // Moved from player.rs so the queue owns it //~ narrative-comment
+    run();
+    // a guard here, to fix the bug in the parser //~ narrative-comment
+    run();
+    // added entries go to the end, since order matters
+    run();
+    // the position is updated to the cursor on every move, so drags follow it
+    run();
+    // fixed size, since the terminal is 80 columns
+    run();
+    // items moved to the front render last, so they stay on top
     run();
 }
 

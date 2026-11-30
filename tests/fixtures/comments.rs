@@ -37,6 +37,21 @@ fn work() {
     // TODO: later, since upstream is broken //~ todo-marker
 }
 
+fn arithmetic(base: u32, mult: u32, hp: u32, total: u32, parts: u32) {
+    // multiply base by mult //~ redundant-comment
+    let damage = base * mult;
+    // add 10 to hp //~ redundant-comment
+    let healed = hp + 10;
+    // subtract the cost from total //~ redundant-comment
+    let left = total - cost;
+    // divide total by parts //~ redundant-comment
+    let share = total / parts;
+    // total modulo parts //~ redundant-comment
+    let rest = total % parts;
+    // the multiplier is capped, since the item stacks
+    let capped = base * mult;
+}
+
 fn trailing() {
     let mut count = 0;
     count += 1; // increment count //~ redundant-comment
