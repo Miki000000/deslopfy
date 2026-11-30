@@ -514,7 +514,10 @@ mod tests {
             .to_string();
         assert!(off.contains("test-cannot-fail"), "names the rule: {off}");
         assert!(off.contains("{ off = "), "shows the explicit form: {off}");
-        assert!(off.contains("lint-allow"), "shows the per-line escape: {off}");
+        assert!(
+            off.contains("lint-allow"),
+            "shows the per-line escape: {off}"
+        );
         let on = parse("[rules]\ntest-cannot-fail = \"on\"\n")
             .expect_err("a core rule is already on")
             .to_string();
