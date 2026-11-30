@@ -50,6 +50,7 @@ struct PlainComment {
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file_stem: &str, extra_why: &[String]) {
     step_comments(cx, root);
     hedge_comments(cx, root);
+    divider_comments(cx, root);
     let mut docs: BTreeMap<DocKey, DocBlock> = BTreeMap::new();
     let mut plain = Vec::new();
     for tok in root
@@ -547,6 +548,73 @@ fn hedge_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
                 tok.text_range().start().into(),
                 "hedge-comment",
                 HEDGE_MSG.into(),
+            );
+        }
+    }
+}
+
+const DIVIDER_MSG: &str = "this comment is a divider line, which makes the file look organized without the code being so; split the file or the module, or delete the line";
+const DIVIDER_CHARS: &str = "=-*#~";
+/// A run shorter than this is punctuation (`--`, `***`), not a ruler.
+const MIN_RULER: usize = 4;
+/// A title longer than this is a sentence that happens to start with dashes.
+const MAX_TITLE_WORDS: usize = 6;
+
+fn is_box_drawing(ch: char) -> bool {
+    ('\u{2500}'..='\u{257f}').contains(&ch)
+}
+
+/// The length of the run of one ruler character the text starts with, and what follows it.
+fn leading_run(text: &str) -> Option<(usize, &str)> {
+    let first = text.chars().next()?;
+    if !DIVIDER_CHARS.contains(first) && !is_box_drawing(first) {
+        return None;
+    }
+    let same = |ch: char| {
+        if is_box_drawing(first) {
+            is_box_drawing(ch)
+        } else {
+            ch == first
+        }
+    };
+    let run = text.chars().take_while(|ch| same(*ch)).count();
+    let end = text
+        .char_indices()
+        .nth(run)
+        .map_or(text.len(), |(at, _)| at);
+    Some((run, text.get(end..)?))
+}
+
+/// `// ====`, `// ---- title ----`, `// region`, `// endregion` or a box-drawing line.
+fn is_divider(comment: &str) -> bool {
+    if comment.starts_with("////") || comment.starts_with("///") || comment.starts_with("//!") {
+        return false;
+    }
+    let body = comment.trim_start_matches('/').trim();
+    if matches!(body.to_lowercase().as_str(), "region" | "endregion") {
+        return true;
+    }
+    let Some((run, title)) = leading_run(body) else {
+        return false;
+    };
+    let title = title.trim();
+    let closing_removed = title
+        .trim_end_matches(|ch: char| DIVIDER_CHARS.contains(ch) || is_box_drawing(ch))
+        .trim();
+    run >= MIN_RULER && closing_removed.split_whitespace().count() <= MAX_TITLE_WORDS
+}
+
+fn divider_comments(cx: &mut Findings<'_>, root: &SyntaxNode) {
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::COMMENT && tok.text().starts_with("//"))
+    {
+        if is_divider(tok.text()) {
+            cx.at(
+                tok.text_range().start().into(),
+                "divider-comment",
+                DIVIDER_MSG.into(),
             );
         }
     }

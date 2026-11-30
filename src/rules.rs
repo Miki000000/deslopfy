@@ -107,7 +107,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
 /// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
 /// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
-pub const RULES: [RuleInfo; 43] = [
+pub const RULES: [RuleInfo; 44] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -418,4 +418,12 @@ pub const RULES: [RuleInfo; 43] = [
         "the same error is reported here and again where it is handled, so one failure fills the log twice",
         "log it where it is finally handled, or add context and propagate without logging",
     ),
+    rule(
+        "divider-comment",
+        Tier::OptIn,
+        "a `//` comment that is only a divider (`// ====`, `// ---- title ----`, `// region`, box-drawing); split the file or delete it",
+        "a divider makes a long file look organized without it being so, and goes stale when the code moves",
+        "split the file or module, or delete the line",
+    )
+    .on_comment(),
 ];

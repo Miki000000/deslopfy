@@ -9,6 +9,7 @@ duplicate-fn-body = "on"
 hedge-comment = "on"
 debug-print-leftover = "on"
 log-and-propagate = "on"
+divider-comment = "on"
 generic-error-message = "on"
 
 [paths]
