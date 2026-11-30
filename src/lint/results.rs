@@ -73,8 +73,6 @@ const CHANNEL_CALLS: [&str; 6] = [
 ];
 /// The channel sends whose `Result` `let _ = tx.send(..)` drops by idiom, reported only on request.
 const CHANNEL_SENDS: [&str; 2] = ["send", "try_send"];
-/// Arity of [`CHANNEL_SENDS`], to ask the crate whether its own `send` returns a `Result`.
-const CHANNEL_SEND_ARITY: usize = 1;
 /// Methods of std writers and files that return a `Result` wherever they come from.
 const WRITERS: [&str; 8] = [
     "write",
@@ -109,12 +107,25 @@ fn is_fallible_name(name: &str, arity: usize) -> bool {
     writer || CHANNEL_CALLS.contains(&name)
 }
 
-/// A send that `drop-call-result` leaves alone: `let _ = tx.send(..)` is how tokio code says
-/// the receiver may be gone, unless the crate's own `send` returns a `Result`.
-fn is_quiet_send(name: &str, sends: ChannelSends, facts: &CrateFacts) -> bool {
-    sends == ChannelSends::Ignored
-        && CHANNEL_SENDS.contains(&name)
-        && facts.every_method_returns_result(name, CHANNEL_SEND_ARITY) != Some(true)
+/// A channel call whose `Result` only the crate can vouch for: an awaited `recv()` is usually
+/// the `Option` of an async channel, and a send is dropped by idiom unless `channel-sends` is on.
+/// It is fallible only on a crate receiver whose method returns a `Result`.
+fn needs_crate_proof(
+    call: &ast::MethodCallExpr,
+    name: &str,
+    sends: ChannelSends,
+    uses: &Uses,
+    facts: &CrateFacts,
+) -> bool {
+    let awaited_recv = name == "recv"
+        && call
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AwaitExpr::can_cast(parent.kind()));
+    let quiet_send = sends == ChannelSends::Ignored && CHANNEL_SENDS.contains(&name);
+    (awaited_recv || quiet_send)
+        && !(super::naming::crate_receiver(call, uses, facts)
+            && facts.every_method_returns_result(name, arg_count(call.arg_list())) == Some(true))
 }
 
 pub fn check(cx: &mut Findings<'_>, file: &SourceFile<'_>) {
@@ -238,10 +249,9 @@ fn dropped_ok_statements(
             && call
                 .name_ref()
                 .is_some_and(|name| name.text() == "ok" || DEFAULTING.contains(&name.text()))
-            && let Some(source) = call
-                .receiver()
-                .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Counts))
-            && !is_quiet_send(&source, sends, facts)
+            && let Some(source) = call.receiver().and_then(|receiver| {
+                fallible_source(&receiver, uses, facts, Parsing::Counts, sends)
+            })
         {
             cx.at(
                 start(call.syntax()),
@@ -338,7 +348,10 @@ fn fallible_name(
         return Some(name);
     }
     let arity = arg_count(call.arg_list());
-    let by_name = is_fallible_name(&name, arity) && !is_quiet_send(&name, sends, facts);
+    if needs_crate_proof(call, &name, sends, uses, facts) {
+        return None;
+    }
+    let by_name = is_fallible_name(&name, arity);
     let by_crate = facts.every_method_returns_result(&name, arity) == Some(true)
         && !shadowed_by_std(call, &name, uses, facts);
     (by_name || by_crate).then_some(name)
@@ -439,10 +452,15 @@ fn results_to_default(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, fac
         if handled || uses_error(&call) {
             continue;
         }
-        let Some(source) = call
-            .receiver()
-            .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Counts))
-        else {
+        let Some(source) = call.receiver().and_then(|receiver| {
+            fallible_source(
+                &receiver,
+                uses,
+                facts,
+                Parsing::Counts,
+                ChannelSends::Reported,
+            )
+        }) else {
             continue;
         };
         if falls_back_to_input(&call, facts) {
@@ -499,9 +517,9 @@ fn matched_defaults(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts
                 value
             }
         });
-        let Some(source) =
-            scrutinee.and_then(|value| fallible_source(&value, uses, facts, Parsing::Counts))
-        else {
+        let Some(source) = scrutinee.and_then(|value| {
+            fallible_source(&value, uses, facts, Parsing::Counts, ChannelSends::Reported)
+        }) else {
             continue;
         };
         cx.at(
@@ -571,10 +589,15 @@ fn error_to_none(cx: &mut Findings<'_>, root: &SyntaxNode, uses: &Uses, facts: &
         {
             continue;
         }
-        let Some(source) = call
-            .receiver()
-            .and_then(|receiver| fallible_source(&receiver, uses, facts, Parsing::Idiomatic))
-        else {
+        let Some(source) = call.receiver().and_then(|receiver| {
+            fallible_source(
+                &receiver,
+                uses,
+                facts,
+                Parsing::Idiomatic,
+                ChannelSends::Reported,
+            )
+        }) else {
             continue;
         };
         cx.at(
@@ -904,6 +927,7 @@ fn fallible_source(
     uses: &Uses,
     facts: &CrateFacts,
     parsing: Parsing,
+    sends: ChannelSends,
 ) -> Option<String> {
     let mut expr = peel(receiver.clone());
     let mut parsed = false;
@@ -914,7 +938,7 @@ fn fallible_source(
         expr = peel(call.receiver()?);
     }
     if let ast::Expr::MethodCallExpr(call) = &expr {
-        return source_method(call, uses, facts, parsing);
+        return source_method(call, uses, facts, parsing, sends);
     }
     let ast::Expr::CallExpr(call) = &expr else {
         return None;
@@ -943,8 +967,12 @@ fn source_method(
     uses: &Uses,
     facts: &CrateFacts,
     parsing: Parsing,
+    sends: ChannelSends,
 ) -> Option<String> {
     let name = call.name_ref()?.text().to_owned();
+    if needs_crate_proof(call, &name, sends, uses, facts) {
+        return None;
+    }
     let arity = arg_count(call.arg_list());
     let returns = facts.method_returns.get(&(name.clone(), arity)).copied();
     if name == "parse" && arity == 0 {
@@ -1154,7 +1182,15 @@ fn if_let_ok_without_else(
         }
         let source = test
             .expr()
-            .and_then(|value| fallible_source(&value, uses, facts, Parsing::Idiomatic))
+            .and_then(|value| {
+                fallible_source(
+                    &value,
+                    uses,
+                    facts,
+                    Parsing::Idiomatic,
+                    ChannelSends::Reported,
+                )
+            })
             .filter(|name| !CHANNEL_CALLS.contains(&name.as_str()));
         if let Some(source) = source {
             cx.at(
@@ -1166,13 +1202,24 @@ fn if_let_ok_without_else(
     }
 }
 
+/// `Err(_req)`: the underscore name says what the `Err` carries, and it is not an error
+/// (`try_send` hands the request back), so there is no cause to log.
+fn names_payload(pat: Option<ast::Pat>) -> bool {
+    const ERROR_NAMES: [&str; 3] = ["_e", "_err", "_error"];
+    let Some(ast::Pat::TupleStructPat(tuple)) = pat else {
+        return false;
+    };
+    matches!(tuple.fields().next(), Some(ast::Pat::IdentPat(ident))
+        if ident.name().is_some_and(|name| name.text() != "_" && !ERROR_NAMES.contains(&name.text())))
+}
+
 /// An error branch (`Err(_) => ..`, `if let Err(_) = ..`) that logs but whose pattern discards
 /// the error, so the log cannot say why.
 fn log_without_cause(cx: &mut Findings<'_>, root: &SyntaxNode) {
     let branches = root
         .descendants()
         .filter_map(ast::MatchArm::cast)
-        .filter(|arm| ignores_error(arm.pat().as_ref(), "Err"))
+        .filter(|arm| ignores_error(arm.pat().as_ref(), "Err") && !names_payload(arm.pat()))
         .filter_map(|arm| Some((arm.syntax().clone(), arm.expr()?.syntax().clone())))
         .chain(
             root.descendants()
@@ -1181,7 +1228,7 @@ fn log_without_cause(cx: &mut Findings<'_>, root: &SyntaxNode) {
                     let Some(ast::Expr::LetExpr(test)) = branch.condition() else {
                         return None;
                     };
-                    if !ignores_error(test.pat().as_ref(), "Err") {
+                    if !ignores_error(test.pat().as_ref(), "Err") || names_payload(test.pat()) {
                         return None;
                     }
                     let body = branch.then_branch()?;

@@ -9,6 +9,10 @@ fn bare(path: &Path) {
         Ok(value) => use_it(value),
         Err(_) => { tracing::error!("fetch failed"); } //~ log-without-cause
     }
+    match tx.try_send(req) {
+        Ok(()) => {}
+        Err(_e) => debug!("not ready"), //~ log-without-cause
+    }
     if let Err(_) = fetch(path) { //~ log-without-cause
         eprintln!("fetch failed");
     }
@@ -16,6 +20,13 @@ fn bare(path: &Path) {
 
 //@ file: src/clean.rs
 fn clean(path: &Path) {
+    match tx.try_send(req) {
+        Ok(()) => {}
+        Err(_req) => debug!("connection was not ready"),
+    }
+    if let Err(_value) = tx.try_send(req) {
+        eprintln!("connection was not ready");
+    }
     match fetch(path) {
         Ok(value) => use_it(value),
         Err(error) => warn!("fetch failed: {error}"),

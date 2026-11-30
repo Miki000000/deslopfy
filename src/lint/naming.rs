@@ -282,7 +282,7 @@ fn crate_callee(args: &ast::ArgList, uses: &Uses, facts: &CrateFacts) -> Option<
 }
 
 /// Whether the receiver is `self` or a value known to be of a crate type.
-fn crate_receiver(call: &ast::MethodCallExpr, uses: &Uses, facts: &CrateFacts) -> bool {
+pub fn crate_receiver(call: &ast::MethodCallExpr, uses: &Uses, facts: &CrateFacts) -> bool {
     let Some(receiver) = call.receiver() else {
         return false;
     };
