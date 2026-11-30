@@ -38,6 +38,18 @@ const WIDE_PREFIXES: [&str; 4] = ["assert", "check", "verify", "expect_"];
 const RESULT_EXITS: [&str; 2] = ["ensure", "bail"];
 const SLEEPS: [[&str; 3]; 2] = [["std", "thread", "sleep"], ["tokio", "time", "sleep"]];
 const PAUSE: [&str; 3] = ["tokio", "time", "pause"];
+const EQUALITY_WORDS: [&str; 3] = ["eq", "equality", "reflexive"];
+const ENV_MACROS: [&str; 3] = ["cfg", "env", "option_env"];
+const ENV_VARS: [&str; 2] = ["var", "var_os"];
+const OPTION_QUERIES: [&str; 5] = ["is_ok", "is_err", "is_some", "is_none", "is_empty"];
+const PROBE_WORDS: [&str; 6] = [
+    "supports",
+    "available",
+    "installed",
+    "exists",
+    "enabled",
+    "version",
+];
 const QUIET_MACROS: [&str; 12] = [
     "print",
     "println",
@@ -252,10 +264,12 @@ fn simulates_work(sleep: &ast::CallExpr) -> bool {
             task.parent()
                 .filter(|parent| parent.kind() == SyntaxKind::ARG_LIST)
         })
-        .filter_map(|args| ast::CallExpr::cast(args.parent()?))
+        .filter_map(|args| args.parent())
         .any(|call| {
-            callee_name(&call)
-                .is_some_and(|name| name == "service_fn" || SPAWNS.contains(&name.as_str()))
+            let name = ast::CallExpr::cast(call.clone())
+                .and_then(|path_call| callee_name(&path_call))
+                .or_else(|| ast::MethodCallExpr::cast(call).and_then(|each| method_name(&each)));
+            name.is_some_and(|name| name == "service_fn" || SPAWNS.contains(&name.as_str()))
         })
 }
 
@@ -464,7 +478,12 @@ fn asserts_directly(branch: &SyntaxNode) -> bool {
     })
 }
 
-/// `eprintln!("skipping: ..")` right before the `return`: the way Rust skips a test at run time.
+/// A `return` that skips the test on purpose: announced (`eprintln!("skipping: ..")` right
+/// before it) or guarded by a condition on the environment (`cfg!`, a variable, a probe).
+fn is_skip(exit: &ast::ReturnExpr) -> bool {
+    announces_skip(exit) || guarded_by_environment(exit)
+}
+
 fn announces_skip(exit: &ast::ReturnExpr) -> bool {
     let stmt = exit
         .syntax()
@@ -487,13 +506,48 @@ fn announces_skip(exit: &ast::ReturnExpr) -> bool {
     })
 }
 
+fn guarded_by_environment(exit: &ast::ReturnExpr) -> bool {
+    exit.syntax()
+        .ancestors()
+        .skip(1)
+        .find_map(ast::IfExpr::cast)
+        .and_then(|branch| branch.condition())
+        .is_some_and(|condition| environmental(condition.syntax()))
+}
+
+/// Whether the condition asks about the machine, not the code under test: `cfg!`, an
+/// environment variable, or a probe named `has_*`, `is_*`, `*supports*`, `*version*` and kin.
+fn environmental(condition: &SyntaxNode) -> bool {
+    condition
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .filter(|tok| tok.kind() == SyntaxKind::IDENT)
+        .any(|tok| {
+            let name = tok.text();
+            match follow(&tok) {
+                Follow::Macro => ENV_MACROS.contains(&name),
+                Follow::Path => name == "env",
+                Follow::Call => probe_name(name),
+                Follow::Neither => false,
+            }
+        })
+}
+
+fn probe_name(name: &str) -> bool {
+    let prefixed = ["has_", "is_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        && !OPTION_QUERIES.contains(&name);
+    prefixed || ENV_VARS.contains(&name) || PROBE_WORDS.iter().any(|word| name.contains(word))
+}
+
 fn early_return(node: &SyntaxNode, asserts: &[usize]) -> Vec<usize> {
     let Some(exit) = ast::ReturnExpr::cast(node.clone()) else {
         return Vec::new();
     };
     let quiet = exit.expr().is_none_or(|value| is_ok_literal(&value));
     let before_assert = asserts.iter().any(|at| *at > start(node));
-    if quiet && before_assert && !announces_skip(&exit) {
+    if quiet && before_assert && !is_skip(&exit) {
         vec![start(node)]
     } else {
         Vec::new()
@@ -729,6 +783,9 @@ fn tautology(cx: &mut Findings<'_>, mac: &ast::MacroCall) {
     };
     let same_place =
         place(&left) && place(&right) && squash(left.syntax()) == squash(right.syntax());
+    if same_place && tests_equality(mac, &squash(left.syntax())) {
+        return;
+    }
     if same_place || constant(&left) && constant(&right) {
         cx.at(
             start(mac.syntax()),
@@ -736,6 +793,29 @@ fn tautology(cx: &mut Findings<'_>, mac: &ast::MacroCall) {
             "both sides are the same place or fixed constants, so this assertion cannot fail (clippy `eq_op` skips tests); compare against an independent expected value".into(),
         );
     }
+}
+
+/// The test is about `PartialEq` itself: it is named for equality, or it also compares the
+/// operand with another value, so the self-comparison is one case of a real check.
+fn tests_equality(mac: &ast::MacroCall, operand: &str) -> bool {
+    let Some(function) = mac.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let named = function.name().is_some_and(|name| {
+        name.text()
+            .split('_')
+            .any(|part| EQUALITY_WORDS.contains(&part))
+    });
+    named
+        || function
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .filter_map(|other| comparison(&other))
+            .any(|(left, right)| {
+                let (left, right) = (squash(left.syntax()), squash(right.syntax()));
+                left != right && (left == operand || right == operand)
+            })
 }
 
 fn peel(mut expr: ast::Expr) -> ast::Expr {
@@ -779,10 +859,14 @@ enum Fallback {
     Value(String),
 }
 
-fn fallback(expr: &ast::Expr) -> Option<Fallback> {
+fn fallback(expr: &ast::Expr, at: &SyntaxNode) -> Option<Fallback> {
     let ast::Expr::MethodCallExpr(call) = expr else {
         return None;
     };
+    // A field or variable cannot have failed, so its default hides nothing.
+    if place(&through_lets(call.receiver()?, at)) {
+        return None;
+    }
     let first = call.arg_list()?.args().next();
     match method_name(call)?.as_str() {
         "unwrap_or_default" => Some(Fallback::Default),
@@ -816,7 +900,10 @@ fn masked_failures(cx: &mut Findings<'_>, body: &ast::BlockExpr) {
             through_lets(left, mac.syntax()),
             through_lets(right, mac.syntax()),
         );
-        let masked = match (fallback(&left), fallback(&right)) {
+        let masked = match (
+            fallback(&left, mac.syntax()),
+            fallback(&right, mac.syntax()),
+        ) {
             (Some(_), Some(_)) => true,
             (Some(used), None) => hides(&used, &right, &right_raw),
             (None, Some(used)) => hides(&used, &left, &left_raw),
@@ -1047,6 +1134,7 @@ fn varies_per_call(arg: &ast::Expr) -> bool {
 enum Follow {
     Path,
     Call,
+    Macro,
     Neither,
 }
 
@@ -1069,6 +1157,7 @@ fn follow(tok: &ra_ap_syntax::SyntaxToken) -> Follow {
         _ if double_colon => Follow::Path,
         Some("::") => Follow::Path,
         Some("(") => Follow::Call,
+        Some("!") => Follow::Macro,
         _ => Follow::Neither,
     }
 }
@@ -1080,7 +1169,7 @@ fn is_called_or_qualifier(tok: &ra_ap_syntax::SyntaxToken) -> bool {
     match follow(tok) {
         Follow::Path => true,
         Follow::Call => tok.text() != "tempfile",
-        Follow::Neither => false,
+        Follow::Neither | Follow::Macro => false,
     }
 }
 

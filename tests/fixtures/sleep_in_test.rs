@@ -119,3 +119,23 @@ async fn loop_without_exit() {
     }
     assert!(ready(), "ready");
 }
+
+//@ file: src/methods.rs
+use std::time::Duration;
+use tokio::time::sleep;
+
+#[tokio::test]
+async fn slow_tasks_on_methods() {
+    let mut set = JoinSet::new();
+    set.spawn(async {
+        sleep(Duration::from_secs(1)).await;
+    });
+    runtime.spawn_blocking(|| std::thread::sleep(Duration::from_secs(1)));
+}
+
+#[tokio::test]
+async fn other_method_still_reported() {
+    set.push(async {
+        sleep(Duration::from_secs(1)).await; //~ sleep-in-test
+    });
+}

@@ -309,7 +309,7 @@ fn skip_with_println() -> Result<(), Failure> {
 //@ file: src/skips_bad.rs
 #[test]
 fn silent_return_is_not_a_skip() {
-    if !installed("fish") {
+    if !ready("fish") {
         eprintln!("fish is missing");
         return; //~ test-cannot-fail
     }
@@ -321,4 +321,85 @@ fn rstest_conditional_assert() {
     if let Some(found) = run() { //~ test-cannot-fail
         assert_eq!(found, 1, "found");
     }
+}
+
+//@ file: src/env_skips.rs
+#[test]
+fn skips_without_a_probe_hit() {
+    if !has_command("fish") {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skips_on_a_platform() {
+    if cfg!(not(windows)) {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn skips_on_an_old_server() -> Result<(), Failure> {
+    if matches!(server_version_num(), Some(v) if v < 110000) {
+        return Ok(());
+    }
+    assert!(run(), "runs");
+    Ok(())
+}
+
+#[test]
+fn skips_without_a_variable() {
+    if std::env::var("DATABASE").is_err() {
+        return;
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn leaves_on_a_result_of_the_code() {
+    if parse(&text).is_err() {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+#[test]
+fn leaves_on_an_ordinary_condition() {
+    let rows = load();
+    if rows.len() > 3 {
+        return; //~ test-cannot-fail
+    }
+    assert!(run(), "runs");
+}
+
+//@ file: src/reflexive.rs
+#[test]
+fn partial_eq_floats() {
+    let map = Map::default();
+    assert_eq!(map, map);
+}
+
+#[test]
+fn reflexive_with_the_other_cases() {
+    let (a, b) = (queue(1), queue(2));
+    assert!(a == a);
+    assert_ne!(a, b, "differ");
+}
+
+#[test]
+fn bare_self_comparison() {
+    let width = measure();
+    assert_eq!(width, width, "same"); //~ tautological-assert
+}
+
+//@ file: src/option_field.rs
+#[test]
+fn field_defaults_are_not_failed_calls() {
+    let after = snapshot();
+    assert_eq!(after.usage.output.unwrap_or(0), 0, "no output");
+    let count = after.usage.input;
+    assert_eq!(count.unwrap_or_default(), 0, "no input");
+    assert_eq!(parse(&text).unwrap_or(0), 0, "zero"); //~ masked-test-failure
 }
