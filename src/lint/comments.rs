@@ -110,6 +110,20 @@ const WHY_WORDS: [&str; 36] = [
     "weil",
     "sonst",
 ];
+/// The constraint words of `WHY_WORDS`, which stop being reasons when they only head a label.
+const CONSTRAINT_WORDS: [&str; 11] = [
+    "must",
+    "need",
+    "needs",
+    "needed",
+    "required",
+    "requires",
+    "guarantee",
+    "guarantees",
+    "invariant",
+    "ensure",
+    "ensures",
+];
 /// A comment that opens with one of these states its reason by convention (a safety argument,
 /// a known limit, a measured cost, an invariant), so it needs no `because`.
 const REASON_TAGS: [&str; 4] = ["SAFETY:", "shortcut:", "PERF:", "INVARIANT:"];
@@ -472,9 +486,12 @@ fn is_argument_name(comment: &PlainComment) -> bool {
     !comment.joins && !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
-fn states_why(prose: &str, extra_why: &[String]) -> bool {
+/// Whether a comment's text gives a reason; shared with the rules that accept a comment as the
+/// reason for something, so "a reason" means one thing.
+pub fn states_why(prose: &str, extra_why: &[String]) -> bool {
     let tokens = words(prose);
-    let word_why = tokens.iter().any(|word| {
+    let label = usize::from(opens_with_label(prose, &tokens));
+    let word_why = tokens.iter().skip(label).any(|word| {
         WHY_WORDS.contains(&word.as_str()) || extra_why.iter().any(|extra| extra == word)
     });
     let phrase_why = PT_WHY_PHRASES
@@ -487,6 +504,22 @@ fn states_why(prose: &str, extra_why: &[String]) -> bool {
     WHY_PHRASES.iter().any(|phrase| spaced.contains(phrase))
         || REASON_TAGS.iter().any(|tag| prose.starts_with(tag))
         || is_note(prose)
+}
+
+/// `Required, with equals` and a lone `Required.` name a case; the word is no reason there.
+fn opens_with_label(prose: &str, words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !CONSTRAINT_WORDS.contains(&first.as_str()) {
+        return false;
+    }
+    let rest = prose
+        .trim_start()
+        .get(first.len()..)
+        .unwrap_or("")
+        .trim_end();
+    rest.is_empty() || rest == "." || rest.starts_with(',')
 }
 
 fn is_note(prose: &str) -> bool {
