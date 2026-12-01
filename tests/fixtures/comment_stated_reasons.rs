@@ -15,4 +15,14 @@ fn reasons(flag: &AtomicBool) {
     read(flag);
     // Notebook of calls //~ comment-without-why
     read(flag);
+    // Required, with equals //~ comment-without-why
+    read(flag);
+    // Required //~ comment-without-why
+    read(flag);
+    // Required. //~ comment-without-why
+    read(flag);
+    // The handle must outlive the pool
+    read(flag);
+    // Required, because the parser needs it
+    read(flag);
 }
