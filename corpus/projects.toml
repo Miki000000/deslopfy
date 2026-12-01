@@ -1,0 +1,28 @@
+# The corpus: real projects the rules are measured on.
+# Each one is pinned by commit, so a result depends only on deslopfy and never on upstream moving.
+# One project per line in exactly this shape: scripts/corpus.sh reads the file line by line.
+# Swapping a project or bumping a rev is its own PR, with corpus/expected/ regenerated.
+projects = [
+  { name = "anyhow", repo = "dtolnay/anyhow", rev = "c89c9b82b155f701a20eb4a9d3609ad09df5a62f" },
+  { name = "axum", repo = "tokio-rs/axum", rev = "216d1aebdd00e94fcd0ca0af8561dcdc42a899de" },
+  { name = "bat", repo = "sharkdp/bat", rev = "c47644f027f726615eb239e249178e13bc21c3d2" },
+  { name = "clap", repo = "clap-rs/clap", rev = "f733b73a1ca3d815aa76681b96838adfab16f6a1" },
+  { name = "cortex-m", repo = "rust-embedded/cortex-m", rev = "b79801ce4884fe46105b562f701a7d2fd5c586c7" },
+  { name = "fd", repo = "sharkdp/fd", rev = "c74413f5015d0f99006592321321e96521e5168b" },
+  { name = "heapless", repo = "rust-embedded/heapless", rev = "dd2e3af726fd21c797600f865c34e47514278c22" },
+  { name = "hyper", repo = "hyperium/hyper", rev = "e70e536e58d392dc920d20e54af4f6a54ccc668d" },
+  { name = "mdBook", repo = "rust-lang/mdBook", rev = "656301c9210f3efd5f9434f360fff854a01c6ec5" },
+  { name = "serde", repo = "serde-rs/serde", rev = "5be4690236e16d8a16d80f76703e59091ac3be2e" },
+  { name = "sqlx", repo = "launchbadge/sqlx", rev = "af2b683a30e0612656f3ccbf04aa05851586202d" },
+  { name = "thiserror", repo = "dtolnay/thiserror", rev = "aa7e8161d55acd7792f4e3d1d9b1b3052134dfaf" },
+  { name = "tracing", repo = "tokio-rs/tracing", rev = "8d4d4d6ceaba222a1fcf94d98f030d2970a26611" },
+  { name = "mini-redis", repo = "tokio-rs/mini-redis", rev = "3d93b42bc363220f85af4fc9e1bebd35b588a4a3" },
+  { name = "ripgrep", repo = "BurntSushi/ripgrep", rev = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f" },
+  { name = "ratatui", repo = "ratatui/ratatui", rev = "988f5a44cf11bfe7ee1a45f6fd56808d975da406" },
+  { name = "rustlings", repo = "rust-lang/rustlings", rev = "5d9373619f84922d1375253137db2f8521301f61" },
+  { name = "atuin", repo = "atuinsh/atuin", rev = "c02728149cb698ff36bc8a054ad16ad32443b4e2" },
+  { name = "just", repo = "casey/just", rev = "62784c2a6e169b8ca5f32bd69d5cfeb1d6b5e1fe" },
+  { name = "rustup", repo = "rust-lang/rustup", rev = "4a3f121b5a4f3dd453eb01d386c1164f5f58f194" },
+  { name = "watchexec", repo = "watchexec/watchexec", rev = "3e5e4d4ab7081947f38e9a8da3a52e14c4dfbbbb" },
+  { name = "xh", repo = "ducaale/xh", rev = "8b21cc07a6deeff0ca50ba2a4bfa8d34daffd94f" },
+]

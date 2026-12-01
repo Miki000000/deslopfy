@@ -3,7 +3,7 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 # The toolchain comes from rust-toolchain.toml via rustup; DESLOPFY_DEVSHELL names a nix dev
-# shell to run in instead, for machines without rustup.
+# shell to run in instead (`.` is the flake of this repo), for machines without rustup.
 if [ -n "${DESLOPFY_DEVSHELL:-}" ] && [ -z "${IN_NIX_SHELL:-}" ]; then
   exec nix develop "$DESLOPFY_DEVSHELL" -c "$0" "$@"
 fi

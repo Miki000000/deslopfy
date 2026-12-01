@@ -11,12 +11,63 @@ use super::project::CrateFacts;
 use crate::check::SourceFile;
 
 /// Phrases that announce unfinished work in a `//` or `/* */` comment; matched as whole words.
-const COMMENT_PHRASES: [&[&str]; 4] = [
+const COMMENT_PHRASES: [&[&str]; 24] = [
     &["for", "now"],
     &["not", "yet", "implemented"],
     &["in", "a", "real", "implementation"],
     &["for", "simplicity"],
+    &["for", "the", "time", "being"],
+    &["as", "a", "stopgap"],
+    &["quick", "fix"],
+    &["quick", "hack"],
+    &["i", "will", "clean", "up"],
+    &["we", "will", "clean", "up"],
+    &["will", "clean", "up", "later"],
+    &["clean", "this", "up", "later"],
+    &["clean", "it", "up", "later"],
+    &["revisit", "later"],
+    &["revisit", "this", "later"],
+    &["por", "enquanto"],
+    &["por", "ora"],
+    &["depois", "a", "gente"],
+    &["gambiarra"],
+    &["só", "pra", "funcionar"],
+    &["só", "para", "funcionar"],
+    &["ainda", "não", "implementado"],
+    &["ainda", "não", "implementada"],
+    &["ainda", "não", "implementados"],
 ];
+/// Portuguese work put off that reads as behaviour unless its neighbour is checked: the
+/// adjectives mean deferred work only next to [`TEMPORARY_PT_NOUNS`] (`arquivo temporário`
+/// is a temp file), `temporariamente` only next to [`DISABLED_PT`] (`bloqueia temporariamente`
+/// is behaviour), and `depois` only when no [`AFTER_WORDS`] entry follows it (`depois do envio`).
+const TEMPORARY_PT_ADJECTIVES: [&str; 8] = [
+    "temporário",
+    "temporária",
+    "temporários",
+    "temporárias",
+    "provisório",
+    "provisória",
+    "provisórios",
+    "provisórias",
+];
+const TEMPORARY_PT_NOUNS: [&str; 8] = [
+    "solução",
+    "soluções",
+    "correção",
+    "correções",
+    "workaround",
+    "hack",
+    "fix",
+    "remendo",
+];
+const DISABLED_PT: [&str; 4] = ["comentado", "comentada", "desabilitado", "desabilitada"];
+const POSTPONED_VERBS: [&str; 3] = ["ajustar", "implementar", "resolver"];
+const AFTER_WORDS: [&str; 7] = ["de", "do", "da", "dos", "das", "que", "disso"];
+/// A Portuguese comment that opens with the quick fix itself (`Solução rápida: ..`).
+const QUICK_FIX_PT: [&str; 2] = ["solução", "rápida"];
+/// A Portuguese comment labelled as not final (`Temporário: ..`), which no temp file is.
+const TEMPORARY_PT_LABELS: [&str; 2] = ["temporário:", "provisório:"];
 /// Phrases that elide code on purpose; an example file is a demonstration, so they are fine there.
 const ELISION_PHRASES: [&[&str]; 7] = [
     &["in", "production", "you", "would"],
@@ -62,21 +113,50 @@ const DEFERRAL_CONTINUATIONS: [&str; 8] = [
 ];
 const TEMPORARY_NOUNS: [&str; 4] = ["fix", "workaround", "solution", "hack"];
 /// The history of an edit, wherever it sits in a comment.
-const NARRATIVE_ANYWHERE: [&[&str]; 1] = [&["to", "fix", "the", "bug"]];
+const NARRATIVE_ANYWHERE: [&[&str]; 3] = [
+    &["to", "fix", "the", "bug"],
+    &["mudei", "para"],
+    &["antes", "era"],
+];
 /// Phrases that are history when a comment opens with them, and a description of the code
-/// elsewhere (`the socket is no longer readable`).
-const NARRATIVE_OPENINGS: [&[&str]; 6] = [
+/// elsewhere (`the socket is no longer readable`, `o estado é alterado para Ativo`). The
+/// `switched to` and `replaced with` forms name what came in (`a`, `an`, `use`); `Switched to
+/// the branch ..` describes a scenario.
+const NARRATIVE_OPENINGS: [&[&str]; 20] = [
     &["now", "uses"],
     &["this", "previously"],
     &["it", "previously"],
     &["we", "previously"],
     &["no", "longer"],
     &["changed", "to"],
+    &["this", "was", "changed"],
+    &["used", "to", "be"],
+    &["this", "used", "to", "be"],
+    &["was", "previously"],
+    &["replaced", "with", "a"],
+    &["replaced", "with", "an"],
+    &["this", "was", "replaced", "with"],
+    &["switched", "to", "a"],
+    &["switched", "to", "an"],
+    &["switched", "to", "use"],
+    &["switched", "to", "using"],
+    &["alterado", "para"],
+    &["agora", "usa"],
+    &["não", "usa", "mais"],
+];
+/// Labels that open a comment about an old and a new way of doing a thing; elsewhere `the old
+/// version` is a domain word (an updater, a tutorial).
+const NARRATIVE_LABELS: [&str; 5] = [
+    "fixed:",
+    "old version:",
+    "new version:",
+    "versão antiga:",
+    "versão nova:",
 ];
 /// The same history, told by a comment that opens with the edit: `Added this to fix ..`,
 /// `Changed from i32 to i64`. Only at the start, where `added entries`, `updated to the cursor`
 /// or `fixed size` describe the code instead.
-const EDIT_LOG_OPENINGS: [&[&str]; 13] = [
+const EDIT_LOG_OPENINGS: [&[&str]; 18] = [
     &["previously"],
     &["added", "this"],
     &["added", "it"],
@@ -90,6 +170,11 @@ const EDIT_LOG_OPENINGS: [&[&str]; 13] = [
     &["refactored"],
     &["moved", "from"],
     &["moved", "here"],
+    &["adicionado", "para", "corrigir"],
+    &["corrigido", "o", "bug"],
+    &["refatorado"],
+    &["movido", "de"],
+    &["substituído", "por"],
 ];
 /// Docs say what an item is, so only phrases that cannot be anything else count there: a doc may
 /// legitimately say a thing was `previously` something, or `no longer` does a thing.
@@ -183,6 +268,11 @@ fn says_item_unimplemented(doc: &str) -> bool {
         })
 }
 
+/// The comment text after its `//` or `/*`, where a label such as `fixed:` sits.
+fn after_slashes(raw: &str) -> &str {
+    raw.trim_start_matches(['/', '*']).trim_start()
+}
+
 fn opens_with(text: &[String], phrase: &[&str]) -> bool {
     text.len() >= phrase.len() && text.iter().zip(phrase).all(|(word, want)| word == want)
 }
@@ -223,7 +313,7 @@ const fn is_comment(kind: SyntaxKind) -> bool {
 
 fn comment_rules(cx: &mut Findings<'_>, tok: &SyntaxToken, offset: usize, example: bool) {
     let spoken = super::split_allow(tok.text()).map_or_else(|| tok.text(), |(_, reason)| reason);
-    let raw = spoken.to_ascii_lowercase();
+    let raw = spoken.to_lowercase();
     let text = words(&raw);
     let is_doc = tok.kind() != SyntaxKind::COMMENT;
     if is_deferral(cx, tok, &text, &raw, example) {
@@ -253,6 +343,37 @@ fn says_itself_deferred(text: &[String]) -> bool {
             .is_none_or(|next| DEFERRAL_CONTINUATIONS.contains(&next.as_str()))
 }
 
+fn next_to(text: &[String], left: &[&str], right: &[&str]) -> bool {
+    text.windows(2).any(|pair| match pair {
+        [first, second] => {
+            (left.contains(&first.as_str()) && right.contains(&second.as_str()))
+                || (left.contains(&second.as_str()) && right.contains(&first.as_str()))
+        }
+        _ => false,
+    })
+}
+
+/// Portuguese deferred work whose words also describe behaviour: see [`TEMPORARY_PT_ADJECTIVES`].
+fn says_deferred_in_portuguese(text: &[String], raw: &str) -> bool {
+    let start = after_slashes(raw);
+    TEMPORARY_PT_LABELS
+        .iter()
+        .any(|label| start.starts_with(label))
+        || next_to(text, &TEMPORARY_PT_ADJECTIVES, &TEMPORARY_PT_NOUNS)
+        || next_to(text, &["temporariamente"], &DISABLED_PT)
+        || opens_with(text, &QUICK_FIX_PT)
+        || text.windows(2).enumerate().any(|(index, pair)| match pair {
+            [verb, after] => {
+                POSTPONED_VERBS.contains(&verb.as_str())
+                    && after == "depois"
+                    && text
+                        .get(index + 2)
+                        .is_none_or(|next| !AFTER_WORDS.contains(&next.as_str()))
+            }
+            _ => false,
+        })
+}
+
 fn is_deferral(
     cx: &Findings<'_>,
     tok: &SyntaxToken,
@@ -277,6 +398,7 @@ fn is_deferral(
     };
     let loose_word = !is_doc
         && (says_itself_deferred(text)
+            || says_deferred_in_portuguese(text, raw)
             || (text.iter().any(|word| word == "mock")
                 && !tok.parent().is_some_and(|parent| cx.in_test(&parent))));
     phrases.iter().any(|phrase| has_phrase(text, phrase))
@@ -316,7 +438,8 @@ fn explains_old_bug(text: &[String], in_test: bool) -> bool {
 }
 
 /// Edit history. In a `//` comment the phrases that also describe behaviour (`no longer`,
-/// `changed to`) count only at the start; `fixed:` counts only as the label that opens it.
+/// `changed to`) count only at the start; `fixed:` and the other [`NARRATIVE_LABELS`] count only
+/// as the label that opens it.
 fn is_narrative(text: &[String], raw: &str, is_doc: bool, in_test: bool) -> bool {
     if says_as_requested(text) {
         return true;
@@ -329,6 +452,7 @@ fn is_narrative(text: &[String], raw: &str, is_doc: bool, in_test: bool) -> bool
     if explains_old_bug(text, in_test) {
         return false;
     }
+    let start = after_slashes(raw);
     NARRATIVE_ANYWHERE
         .iter()
         .any(|phrase| has_phrase(text, phrase))
@@ -336,10 +460,9 @@ fn is_narrative(text: &[String], raw: &str, is_doc: bool, in_test: bool) -> bool
             .iter()
             .chain(&EDIT_LOG_OPENINGS)
             .any(|opening| opens_with(text, opening))
-        || raw
-            .trim_start_matches(['/', '*'])
-            .trim_start()
-            .starts_with("fixed:")
+        || NARRATIVE_LABELS
+            .iter()
+            .any(|label| start.starts_with(label))
 }
 
 /// The first Rust version with `#[expect]`, as a minor version of `1.x`.

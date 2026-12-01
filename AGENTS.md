@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. The toolchain is pinned in `rust-toolchain.toml` (the MSRV, 1.98) and rustup picks it up; without rustup, set `DESLOPFY_DEVSHELL` to a nix dev shell and the pre-commit hook runs in it.
+Guidance for any AI agent working on `deslopfy` (Rust 2024), a deterministic linter for the slop and bug-prone choices rustc and clippy miss. The toolchain is pinned in `rust-toolchain.toml` (the MSRV, 1.98) and rustup picks it up; without rustup, `flake.nix` is a dev shell with that same toolchain: `nix develop -c <cmd>`, and `DESLOPFY_DEVSHELL=.` runs the pre-commit hook in it.
 
 ## Done means green
 
@@ -17,6 +17,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 - `mod_module_files` is denied: `src/lint.rs` + `src/lint/paths.rs`, never `mod.rs`.
 - Every item reachable from the public API has a doc that says why, not what (`missing_docs` is deny). Use plain `pub` for module-internal items and `pub(crate)` only on methods of public types.
 - No new dependencies unless unavoidable: the set is `ra_ap_syntax` (pinned), `serde`, `serde_json`, `toml`.
+- No types: a new rule cannot depend on type information. A rule that only works with types does not go into deslopfy; add a line to the typed-alternatives part of the README's "No type information (by design)" section (subsection 5) naming the clippy or dylint lint that covers that case.
 
 ## Module map
 
@@ -39,6 +40,9 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `src/error.rs` | `Error` |
 | `tests/fixtures/*.rs` | rule fixtures; `tests/fixtures.rs` runs them; `tests/cli.rs` runs the binary |
 | `examples/custom_rule.rs` | a project's own rule, tested by `cargo test` |
+| `corpus/projects.toml` | the corpus: real projects pinned by commit |
+| `corpus/expected/` | findings of the corpus (`<name>.txt`, `<name>.opt-in.txt`), regenerated only by the script or the CI artifact |
+| `scripts/corpus.sh` | lints the corpus, compares with `corpus/expected/`; `--bless`, `--shard`, `--compare` |
 
 ## Adding or changing a rule
 
@@ -46,4 +50,5 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 2. Add the rule to the table in `src/rules.rs` (tier is provisional and changes there only) and implement it in the area module, called from `Builtin::check` in `src/lint.rs`.
 3. Every message says what is wrong, why it matters and how to fix it, in one line; the table entry repeats the why and the fix as separate sentences (`RuleInfo::why`/`fix`), which custom rules must also fill (`require-why-and-fix`).
 4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
-5. Update the rule table and group section of `README.md`.
+5. Run `scripts/corpus.sh` and review its diff in the PR: a rule change lands only with its corpus diff reviewed, and every finding that disappears must be a confirmed false positive, not a lost true finding. Approve with `scripts/corpus.sh --bless` or the `corpus-expected` artifact of the PR's run; `corpus/expected/` is never edited by hand.
+6. Update the rule table and group section of `README.md`.

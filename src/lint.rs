@@ -276,8 +276,8 @@ fn silence_check_panics() {
 }
 
 /// Exemptions of the findings the checks just reported on `view`, which must be the view they
-/// reported in. Core-tier rules and `lint-allow` are never asked about: their only escape is a
-/// per-line allow.
+/// reported in. Core-tier rules and `lint-allow` are never asked about: a check cannot exempt
+/// them, so only a per-line allow or the config's `{ off = ".." }` silences a core rule.
 fn apply_exemptions(
     view: &SourceFile<'_>,
     checks: &[Box<dyn Check>],

@@ -1,0 +1,74 @@
+name: corpus
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.*"
+      - "corpus/**"
+      - "scripts/corpus.sh"
+      - ".github/workflows/corpus.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: corpus-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --bin cargo-deslopfy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deslopfy
+          path: target/release/cargo-deslopfy
+          retention-days: 1
+  lint:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: deslopfy
+          path: ${{ runner.temp }}/deslopfy
+      - run: chmod +x "$RUNNER_TEMP/deslopfy/cargo-deslopfy"
+      - uses: actions/cache@v4
+        with:
+          path: target/corpus/checkouts
+          key: corpus-checkouts-${{ matrix.shard }}-of-4-${{ hashFiles('corpus/projects.toml') }}
+          restore-keys: corpus-checkouts-${{ matrix.shard }}-of-4-
+      - run: scripts/corpus.sh --shard ${{ matrix.shard }}/4
+        env:
+          DESLOPFY_BIN: ${{ runner.temp }}/deslopfy/cargo-deslopfy
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corpus-actual-${{ matrix.shard }}
+          path: target/corpus/actual
+          retention-days: 7
+  report:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corpus-actual-*
+          path: target/corpus/actual
+          merge-multiple: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corpus-expected
+          path: target/corpus/actual/*.txt
+          retention-days: 7
+      - run: scripts/corpus.sh --compare | tee -a "$GITHUB_STEP_SUMMARY"

@@ -24,7 +24,7 @@ cargo install --git https://github.com/Miki000000/deslopfy
 
 ```sh
 cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
-cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`)
+cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`, `disabled_core`)
 cargo deslopfy --format github # the same findings as GitHub Actions `::error` annotations
 cargo deslopfy --changed-since origin/main  # only findings on lines changed since the merge base with a git revision (git 2.30+; untracked files count whole)
 cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
@@ -41,15 +41,148 @@ Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every 
 
 | Tier | Meaning |
 |---|---|
-| core | always on; `deslopfy.toml` cannot switch it off (trying is a config error); only a per-line `lint-allow` |
+| core | on; the set the tool recommends never turning off. Only the explicit `[rules] name = { off = "<reason>" }` turns one off (a plain `"off"` is a config error); a per-line `lint-allow` works as for any rule |
 | default | on; `[rules] name = "off"` turns it off |
 | opt-in | off; `[rules] name = "on"` turns it on |
 
+A core rule that the config turns off never goes quiet: every run prints `deslopfy: warning: core rule <name> is off (deslopfy.toml): <reason>` on stderr (`(no reason given)` for an empty reason), `--format github` adds a `::warning::` line, `--format json` lists it under `disabled_core`, and `cargo deslopfy rules` shows it as `core  off (configured)`. The exit code does not change.
+
 There is no `warn` level: a finding fails the run. Adopt in existing code with the baseline below.
 
-A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks.
+A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks. The corpus that CI measures every rule change on is described in [Corpus](#corpus).
 
 Which default and opt-in rules are worth having depends on the project and its stack: review both lists (`cargo deslopfy rules`) and switch rules off or on to fit yours.
+
+## No type information (by design)
+
+### 1. The decision
+
+deslopfy reads only syntax: it has no type checker, and that will not change.
+
+### 2. Why
+
+- **Speed.** It runs without compiling the project. It reads 22 real projects in about 30 seconds, so it can run on every commit, in a pre-commit hook or inside an agent loop.
+- **No build, no network.** It needs only `cargo metadata --no-deps`. It downloads and compiles no dependency, so it works in a lean CI, offline, and in projects whose dependencies are heavy or broken.
+- **Works on code that does not compile.** A file with a syntax error is read as far as it parses. Code in the middle of a refactor, or written by an agent before it compiles, is still analysed.
+- **No nightly toolchain.** A typed lint (clippy, dylint) needs the compiler's toolchain and breaks with each new version; deslopfy pins only the parser.
+- **A simple API for your own rules.** A rule is a function over the syntax tree, with none of rustc's internal structures.
+- **Deterministic.** The result does not depend on enabled features, the target or the resolved dependency versions.
+
+### 3. What it means in practice
+
+The blind spots. Each snippet is a fixture (`tests/fixtures/no_type_information.rs`) that CI runs: the first form is reported, the second is not.
+
+- **A `Result` under another name.** A function counts as returning a `Result` when its return type mentions the name `Result`, so `Result<T>`, `io::Result<T>`, `anyhow::Result<T>` and a crate's own `type Result<T> = ..` all count. An alias with another name does not:
+
+  ```rust
+  type Res = Result<(), Failure>;
+  fn load_plain() -> Result<(), Failure> { Ok(()) }
+  fn load_aliased() -> Res { Ok(()) }
+
+  let _ = load_plain();   // drop-call-result
+  let _ = load_aliased(); // not reported
+  ```
+
+- **Inferred types.** A `let` without annotation is followed back to its initializer (`let r = save(); drop(r);` is judged by `save`), and `save` is known only when it is the crate's own, or in the table of known library calls. The type of a method receiver is known only from an annotation, from `self.field` or from `Type::ctor(..)`, not from what a function returns:
+
+  ```rust
+  fn annotated_receiver(handle: Handle) {
+      let _ = handle.send(1); // drop-call-result
+  }
+  fn inferred_receiver() {
+      let handle = make_handle();
+      let _ = handle.send(1); // not reported
+  }
+  ```
+
+  The receiver decides here because a dropped channel `send` is an idiom, so `send` is reported only on a receiver known to be a crate type; the same holds for the method names std also has (`get`, `pop`, `find`, ..).
+
+- **Methods by name.** A method is tied to a type by its name and number of arguments. Where two types have a method of the same name, the crate fact is true only when every definition agrees (`Result` everywhere), so a call is reported only when it cannot mean the other one. That cuts false positives and costs findings:
+
+  ```rust
+  impl Disk  { fn persist(&self, key: u8) -> Result<(), Failure> { .. } }
+  impl Disk  { fn store(&self, key: u8)   -> Result<(), Failure> { .. } }
+  impl Cache { fn store(&self, key: u8) {} }
+
+  let _ = disk.persist(1); // drop-call-result
+  let _ = disk.store(1);   // not reported: `Cache::store` has no `Result`
+  ```
+
+  A call through `dyn Trait` or a generic is resolved the same way, by method name only.
+
+- **Dependencies.** Functions and types of other crates are opaque, except the built-in tables: `std::fs`, `std::io`, `File::open`/`create`, `std::thread::Builder`, `std::env::var`, `std::process::Command`, `std::net` and `std::sync::Barrier` in the std; `tokio::fs`; `reqwest` clients; `serde_json`, `toml` and `serde_yaml` deserializers; `dunce`:
+
+  ```rust
+  let _ = std::fs::remove_file("a");           // drop-call-result
+  let _ = fs_extra::remove_items(&["a"]);      // not reported
+  ```
+
+- **Macros.** The `macro_rules!` of the crate is read: each arm is checked once, as the function body it writes, at the definition, not at each call. Calls of other macros are not expanded: `select!`, `join!` and macro arguments written as a list of expressions (`format!`, `assert!`, `vec!` and the like) are read by the blocking, magic-number, security, `select!` and test rules, and a statement inside any other macro is not read. Proc-macros are not run.
+
+  ```rust
+  macro_rules! remove_own {
+      ($path:expr) => {
+          let _ = std::fs::remove_file($path); // drop-call-result
+      };
+  }
+  other::guard! {
+      let _ = std::fs::remove_file("a");       // not reported
+  }
+  ```
+
+- **`cfg` and features.** Only `cfg(test)` is understood. Every other `#[cfg]` branch is read as if active, so code that a feature switches off is still reported:
+
+  ```rust
+  #[cfg(feature = "blocking")]
+  async fn wait_blocking() { std::thread::sleep(DELAY); } // blocking-in-async
+  ```
+
+  A use that exists only under a feature counts as a use: `silenced-dead-code` leaves an `allow` alone when the item, or a mention of it, sits under a `cfg`.
+
+- **Trade-off.** These limits mostly cause **false negatives**: cases deslopfy misses. The rules are written to err on that side. When a limit causes a false positive, use `lint-allow(rule): reason`, or `Check::exempts` in a rule of your own.
+
+### 4. What deslopfy does to compensate
+
+- It collects facts from the whole crate: which functions return `Result`, which types are the crate's, which functions read the clock.
+- It resolves names through `use`.
+- It carries tables of std and popular crates.
+- **The CI corpus.** Every rule change is measured on 22 real projects pinned by commit before it lands. See [Corpus](#corpus).
+
+### 5. If you need type-aware analysis
+
+- **Use clippy alongside.** deslopfy complements clippy and does not replace it. The typed version of these cases:
+
+  | Case | Lint | Group |
+  |---|---|---|
+  | `let _ =` of any `#[must_use]` value, including a `Result` behind an alias | `clippy::let_underscore_must_use` | restriction |
+  | a `Result` or other `#[must_use]` value left unused | rustc's `unused_must_use` | on by default |
+  | a lock held across an `.await` | `clippy::await_holding_lock` | suspicious |
+  | `dbg!` | `clippy::dbg_macro` | restriction |
+  | `unwrap` on a `Result` or `Option` | `clippy::unwrap_used` | restriction |
+  | `expect` on a `Result` or `Option` | `clippy::expect_used` | restriction |
+  | a very large future | `clippy::large_futures` | pedantic |
+  | a future that is not `Send` | `clippy::future_not_send` | nursery |
+
+  Other clippy lints catch slop or hidden bugs too, but are off by default (`pedantic`, `restriction` or `nursery`), so deslopfy does not repeat them:
+
+  - errors and panics: `map_err_ignore`, `let_underscore_must_use`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `fallible_impl_from`, `unnecessary_wraps`;
+  - async and errors: `unused_async`, `match_wild_err_arm`, `large_futures`;
+  - numbers and time: `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, `manual_midpoint`, `unchecked_time_subtraction`;
+  - leftovers: `dbg_macro`, `todo`, `unimplemented`, `print_stdout`/`print_stderr` in libraries, `exit` outside `main`;
+  - silencing: `allow_attributes`, `allow_attributes_without_reason`;
+  - tests: `should_panic_without_expect`, `assertions_on_result_states`, `ignore_without_reason`, `assertions_on_constants`, `eq_op`;
+  - unsafe: `undocumented_unsafe_blocks` (also covers `unsafe impl Send`);
+  - other: `wildcard_imports`, `iter_over_hash_type`, `non_std_lazy_statics`, `read_zero_byte_vec`, and rustc's `unreachable_pub`.
+
+  In `clippy.toml`, set `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests`.
+
+- **Your own typed rule.** [dylint](https://github.com/trailofbits/dylint) runs lints written as dynamic libraries with access to rustc's type analysis. It is the path for a rule that depends on a type, such as "never call X on any type that implements Y".
+- **Your own typed tool, without compiling with rustc.** rust-analyzer's `ra_ap_hir` and `ra_ap_ide` crates give types from source. They are heavy and change incompatibly between versions, so expect a large dependency and frequent updates.
+- **Recommendation.** deslopfy in the fast loop (editor, pre-commit, agent), typed clippy in CI.
+
+### 6. Not planned
+
+A typed mode is not planned. It would lose the advantages in 2: speed, no build, code that does not compile, no nightly toolchain, determinism. Whoever needs types uses dylint or clippy.
 
 ## Rules
 
@@ -84,16 +217,16 @@ Which default and opt-in rules are worth having depends on the project and its s
 | `blocking-fs-probe` | default | `Path` probes (`exists`, `is_dir`, `metadata` of something that looks like a path) in async code; use async fs or `spawn_blocking`. No-argument probes only; a `Metadata` bound from `metadata(..)` is not a probe |
 | `cfg-test-in-production` | default | `cfg!(test)` / `#[cfg(not(test))]` in production; inject the difference |
 | `commented-out-code` | default | commented-out code; delete it |
-| `todo-marker` | default | `TODO`/`FIXME`/`XXX`/`HACK` in a comment without an issue reference (`#123`, `/issues/123`; `TODO(name)` still counts); finish or delete |
-| `deferral-phrase` | default | wording announcing unfinished work (`in production you would`, `omitted for brevity`, `rest of the code`, a comment that says the code is a `stub`/`placeholder`/`dummy`); finish it or delete it. Phrases that elide code on purpose (`for demonstration purposes`, `omitted for brevity`, ..) are not reported under `examples/`. In docs, "not yet implemented" counts only when a sentence opens with it (optionally after `this is`/`it is currently`), so a doc describing what another system does not implement passes |
-| `narrative-comment` | default | a comment narrating an edit (`now uses`, `this/it/we previously` or a comment opening with `previously` (not in tests, or with `would`), `no longer`, `changed to`, `to fix the bug`, `as requested` (opening the comment and not before `by`, or with an edit verb), or a comment opening with `Added this`, `Changed from`, `Updated to use`, `Fixed the bug`, `Refactored`, `Moved from` and similar; `fixed:` only as a label opening a `//` comment; not in docs); delete it, git has the history |
-| `redundant-comment` | default | a comment restating its code line, operators read as words (`*` multiply, `+` add, `==` equals, ..); not an argument-name comment (`/* wanter = */ false`), the only content of a block, a number-only label (`// 11`) or notation (`// r[p2] = p1`); delete it. Not in test code unless `skip-tests = false` |
+| `todo-marker` | default | `TODO`/`FIXME`/`XXX`/`HACK` in a comment without an issue reference (`#123`, `/issues/123`; `TODO(name)` still counts), and the Portuguese labels `FAZER:`/`PENDENTE:` (`FAZER(name):` too; only as a label, since `PENDENTE` is an ordinary word in prose); finish or delete |
+| `deferral-phrase` | default | wording announcing unfinished work (`in production you would`, `omitted for brevity`, `rest of the code`, a comment that says the code is a `stub`/`placeholder`/`dummy`, `for the time being`, `as a stopgap`, `quick fix`/`quick hack`, `I/we will clean up`, `clean this up later`, `revisit later`; in Portuguese `por enquanto`, `por ora`, `depois a gente`, `gambiarra`, `só pra funcionar`, `ainda não implementado`, `ajustar/implementar/resolver depois` (not before `de`/`do`/`que`), `temporário`/`provisório` next to a fix noun (`solução temporária`) or as a label (`Temporário:`), `comentado temporariamente`, a comment opening with `solução rápida`); finish it or delete it. The phrases from `for the time being` on count in `//` comments only, not in docs or strings. Phrases that elide code on purpose (`for demonstration purposes`, `omitted for brevity`, ..) are not reported under `examples/`. In docs, "not yet implemented" counts only when a sentence opens with it (optionally after `this is`/`it is currently`), so a doc describing what another system does not implement passes |
+| `narrative-comment` | default | a comment narrating an edit (`now uses`, `this/it/we previously` or a comment opening with `previously` (not in tests, or with `would`), `no longer`, `changed to`, `this was changed`, `used to be`, `was previously`, `replaced with a/an`, `switched to a/an/use`, `to fix the bug`, `as requested` (opening the comment and not before `by`, or with an edit verb), or a comment opening with `Added this`, `Changed from`, `Updated to use`, `Fixed the bug`, `Refactored`, `Moved from` and similar; in Portuguese a comment opening with `alterado para`, `agora usa`, `não usa mais`, `adicionado para corrigir`, `corrigido o bug`, `refatorado`, `movido de`, `substituído por`, and `mudei para` or `antes era` anywhere; `fixed:`, `old version:`/`new version:` and `versão antiga:`/`versão nova:` only as a label opening a `//` comment; not in docs); delete it, git has the history |
+| `redundant-comment` | default | a comment restating its code line, operators read as words (`*` multiply, `+` add, `==` equals, ..); in Portuguese comments accents are ignored (`usuário` is `usuario`), the function words (`o`, `da`, `com`, ..) are skipped and the commonest verbs read as the English word of identifiers (`lê` is `read`, `grava` is `write`, ..); not an argument-name comment (`/* wanter = */ false`), the only content of a block, a number-only label (`// 11`) or notation (`// r[p2] = p1`); delete it. Not in test code unless `skip-tests = false` |
 | `redundant-doc` | default | a doc repeating the name or signature; state a reason or delete |
 | `version-suffix-ident` | default | `foo_v2`/`foo_old` beside `foo`; keep one (`_v4`/`_v6` are address families). Not when the item's doc names the version, `legacy`, `format`, `protocol` or `API` |
 | `unused-underscore-param` | default | a `_x` parameter of a free fn or inherent method; remove it. Not a parameter typed by a generic of its own function (`_f: F`) |
 | `blanket-expect` | default | `#![allow]` or allowing a lint group with no comment saying why; use `#[expect(lint, reason = ..)]` (`#[allow]` with a comment below MSRV 1.81). Not `#![allow(dead_code)]` in a helper module shared by integration tests (a subdirectory of `tests/`), nor compile-test inputs (`fail`, `pass` or `ui` directory under `tests/`); `skip-tests = true` leaves all test code alone |
 | `bool-literal-arg` | default | `true`/`false` passed to a crate function, one finding per call; take an enum, or name it with `/* name = */`. Not in test code unless `skip-tests = false`; `insert`, `push`, `send`, `set`, `contains` and similar std-named methods count only on `self` or a crate type. A one-`bool` setter method is exempt when its name is the property (`set_*`, `with_*`, `enable_*`, `show_*`, ..., or the parameter is `yes`/`enabled`/`on`/`value`/`flag` or the method's name or last word) |
-| `comment-without-why` | opt-in | a `//` comment saying what, not why; a reason word (`because`, `since`, `so`, `otherwise`, `unless`, and `porque`, `pois`, `senão`, `parce`, `puisque`, `sinon`, `weil`, `sonst`) constraint words (`must`, `needs`, `required`, `guarantees`, `invariant`, `ensure`, `make sure`, `to avoid`, `in order to`, `so that`), a `NOTE:` tag or `extra-why-words` makes it a why; section titles (`// ===== Title =====`) are not reported. Pedantic: it reports every comment without a stated reason, so expect many findings on existing code and prefer it on new code (`--changed-since`) |
+| `comment-without-why` | opt-in | a `//` comment saying what, not why; a reason word (`because`, `since`, `so`, `otherwise`, `unless`, and `porque`, `pois`, `senão`, `parce`, `puisque`, `sinon`, `weil`, `sonst`) constraint words (`must`, `needs`, `required`, `guarantees`, `invariant`, `ensure`, `avoid`, `prevent`, `make sure`, `to avoid`, `in order to`, `so that`, and `garante`, `precisa`, `obrigatório`, `evita`, `invariante`, `para que`, `pra que`, `por causa`, `caso contrário`, `não pode`), a `NOTE:` tag or `extra-why-words` makes it a why; section titles (`// ===== Title =====`) are not reported. Pedantic: it reports every comment without a stated reason, so expect many findings on existing code and prefer it on new code (`--changed-since`) |
 | `magic-number` | opt-in | a numeric literal with no name; extract a `const`. Not a literal with a same-line comment, a `match` arm table keyed by a variant or literal pattern, or an argument of a `*percent*` call |
 | `const-named-after-value` | opt-in | `PADDING_3`; name it for what it means |
 | `short-ident` | opt-in | a one-letter binding (not `i j x y`, tiny closures, or trait-impl parameters) |
@@ -101,8 +234,8 @@ Which default and opt-in rules are worth having depends on the project and its s
 | `silenced-dead-code` | opt-in | `allow`/`expect` of `dead_code` or of an unused-code lint (`unused_imports`, `unused_variables`, `unused_mut`, `unused_assignments`, `unused_macros`, `unused_macro_rules`, `unused_labels`, `unused_extern_crates`), a `cfg_attr` that does it in some builds, or an item named `_x` so rustc stops looking. The message follows the use it can see: the allow suppresses nothing (the item is used), only tests use it (`#[cfg(test)]`), a field is never read, a variant is never constructed, a module compiled into both the library and a binary is dead in the binary, a `cfg_attr(C, ..)` should be `#[cfg(not(C))]` on the item, or the item is dead. Not reported: a `cfg_attr` on a platform or feature predicate (`target_*`, `unix`, `windows`, `feature`, `panic`) for an item used somewhere in the crate; foreign items (`extern` blocks, `#[no_mangle]`, `#[used]`, `#[link_name]`); a `_` name on a `#[doc(hidden)]` or reachable `pub` item; `repr(C)` fields; generated modules (`include!`); tests. Silent when the attribute has `reason = ".."` or a comment after it on its line, the code is under `cfg`, or a variant/field of the type may be what it hides. A comment above the attribute excuses only dead code, and only when it gives a reason (or says what the item is `used for`) and does not defer (`later`, `for now`); it never excuses an allow that suppresses nothing, and a tests-only item only when it mentions tests |
 | `duplicate-fn-body` | default | a function whose body is another's of the crate after renaming locals and parameters (40 tokens or more; strings and numbers stay as written); the finding sits on the later copy and names the first. Tests, `tests/`, generated files (`@generated`, `do not edit`) and copies under different `#[cfg]`s are exempt; hand-written trait impls for different types get their own message |
 | `step-comment` | opt-in | two `//` comments of one function numbered in sequence with code between them (`// 1.`, `// 2)`, `// Passo 3:` with a label from a closed list in several languages, the same all along); a plan written as a block of comments, `1.5 s`, and a spec reference (`RFC`, `§`, `step N of`) are not; extract each step into a named function |
-| `generic-error-message` | opt-in | an error message (`Err(..)`, `anyhow!`/`bail!`/`eyre!`, `.context`, `#[error]`, `.expect`, `panic!`) made only of words that never say what failed (`error`, `occurred`, `failed`, `something went wrong`, `request`, `operation`, `try again`, ..). A **floor**: `an error occurred while processing the request` is caught, a generic sentence with one specific word passes; add words of your language with `extra-generic-words`. Also reported: an empty message, and `{name}` in a `.context`/`.expect`/`Err` string, which do not format and print the braces literally (use `.with_context(|| format!(..))`) |
-| `hedge-comment` | opt-in | a `//` comment that doubts its own code (`i think`, `hopefully`, `not sure`, `seems to work`, `should work`, ..); whole phrases, English only, not in docs or tests |
+| `generic-error-message` | opt-in | an error message (`Err(..)`, `anyhow!`/`bail!`/`eyre!`, `.context`, `#[error]`, `.expect`, `panic!`) made only of words that never say what failed (`error`, `occurred`, `failed`, `something went wrong`, `request`, `operation`, `try again`, and `erro`, `falha`, `erro desconhecido`, `algo deu errado`, `ocorreu um erro`, ..). A **floor**: `an error occurred while processing the request` is caught, a generic sentence with one specific word passes (`erro ao abrir o arquivo`); add words of your language with `extra-generic-words`. Also reported: an empty message, and `{name}` in a `.context`/`.expect`/`Err` string, which do not format and print the braces literally (use `.with_context(|| format!(..))`) |
+| `hedge-comment` | opt-in | a `//` comment that doubts its own code (`i think`, `hopefully`, `not sure`, `seems to work`, `should work`, `acho que`, `não sei se`, `deve funcionar`, `espero que`, ..); whole phrases in English and Portuguese, not in docs or tests |
 | `debug-print-leftover` | opt-in | `print!`/`println!`/`eprint!`/`eprintln!` whose whole string is `here`/`got here`, starts with `DEBUG:`/`debug:`/`XXX:` or `[DEBUG]`, or is only a Debug placeholder (`{x:?}`), or a `dbg!`; not tests, `examples/`, `benches/`, `>>> ` prompts, nor inside a function named `debug*` |
 | `partial-cmp-unwrap` | opt-in | `partial_cmp(..).unwrap()`/`expect`/`unwrap_or(Equal)` inside a `sort_by`/`max_by`-style comparator; use `total_cmp` or `cmp` |
 
@@ -123,7 +256,8 @@ require-why-and-fix = true  # default; a custom rule with an empty `why` or `fix
 
 [rules]
 magic-number = "on"          # opt-in rule on
-narrative-comment = "off"    # default rule off; a core rule here is a config error
+narrative-comment = "off"    # default rule off
+test-cannot-fail = { off = "our integration tests skip on purpose when the DB is absent" }  # core rule off, at your own risk; the reason may be ""
 
 [paths]
 exclude = ["benches/**", "src/generated/**"]   # globs (`*`, `**`, `?`); one that matches nothing is exit 2
@@ -135,10 +269,10 @@ exempt-callees = ["Constraint", "mode"]        # literal arguments of these call
 extra-field-words = ["sapisid"]                # more snake_case segments that mark a secret
 
 [options.comment-without-why]
-extra-why-words = ["perché", "giacché"]        # reason words of your language
+extra-why-words = ["perché", "giacché"]        # reason words of your language (English and Portuguese are built in)
 
 [options.generic-error-message]
-extra-generic-words = ["falhou", "erro"]       # words of your language that never say what failed
+extra-generic-words = ["fehler", "fallo"]      # words of your language that never say what failed (English and Portuguese are built in)
 
 [options.bool-literal-arg]
 skip-tests = false                             # default true: test code is skipped
@@ -157,7 +291,7 @@ skip-tests = true                              # default false: also leave test 
 
 ```
 
-Unknown rules, tables or keys are exit 2 with the fix in the message. The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. The `extra-*` and `exempt-*` lists only add; `skip-tests` and `channel-sends` are switches.
+Unknown rules, tables or keys are exit 2 with the fix in the message, and so is a `[rules]` value other than `"on"`, `"off"` or `{ off = "<reason>" }`. A core rule takes only the last form (`"on"` is already its state, and a plain `"off"` is refused). The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. The `extra-*` and `exempt-*` lists only add; `skip-tests` and `channel-sends` are switches. The built-in word lists of the comment rules and `generic-error-message` cover English and Portuguese, and the `extra-*` options add to them without replacing any.
 
 `require-why-and-fix` (top-level key, before any table; default `true`) makes every rule added through `run_with` carry a `why` and a `fix`: before linting, a custom rule whose `why` or `fix` is empty or blank stops the run with exit 2, naming the rule. With `false` the empty parts are allowed and left out of the output. Built-in rules always carry both.
 
@@ -165,20 +299,28 @@ Unknown rules, tables or keys are exit 2 with the fix in the message. The intern
 
 `cargo deslopfy baseline` writes `deslopfy-baseline.toml` (generated, do not edit) with the finding count per file and rule. Afterwards `cargo deslopfy` stays quiet while a count is equal, reports every finding of a (file, rule) pair whose count grew, and fails with a request to regenerate when a count fell, so the debt can only shrink. A renamed file loses its entry and fails closed. Limit: swapping an old finding for a new one in the same file and rule passes.
 
-## Recommended clippy lints alongside
+## Using the rules well
 
-These catch slop or hidden bugs too but are off by default (`pedantic`, `restriction` or `nursery`), so deslopfy does not repeat them:
+The goal is better code, not zero findings. When a finding does not make sense where it lands, the right answer is `// lint-allow(rule): <the real reason>`, not a workaround that satisfies the linter and leaves the code worse.
 
-- errors and panics: `map_err_ignore`, `let_underscore_must_use`, `unwrap_used`/`expect_used`/`panic`, `indexing_slicing`, `panic_in_result_fn`, `fallible_impl_from`, `unnecessary_wraps`;
-- async and errors: `unused_async`, `match_wild_err_arm`, `large_futures`;
-- numbers and time: `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, `manual_midpoint`, `unchecked_time_subtraction`;
-- leftovers: `dbg_macro`, `todo`, `unimplemented`, `print_stdout`/`print_stderr` in libraries, `exit` outside `main`;
-- silencing: `allow_attributes`, `allow_attributes_without_reason`;
-- tests: `should_panic_without_expect`, `assertions_on_result_states`, `ignore_without_reason`, `assertions_on_constants`, `eq_op`;
-- unsafe: `undocumented_unsafe_blocks` (also covers `unsafe impl Send`);
-- other: `wildcard_imports`, `iter_over_hash_type`, `non_std_lazy_statics`, `read_zero_byte_vec`, and rustc's `unreachable_pub`.
+What not to do:
 
-In `clippy.toml`, set `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests`.
+- add an `enum` only to quiet `bool-literal-arg` when the name of the method or of the variable already says what the `bool` means;
+- add a `const` with a made-up name (`const TWO: usize = 2;`) only to quiet `magic-number`;
+- reword a useful comment only so that it stops matching `redundant-comment`.
+
+The opinionated rules are opt-in on purpose: `magic-number`, `comment-without-why`, `short-ident`, `step-comment`, `hedge-comment`. Turn them on one at a time, after sizing each with `cargo deslopfy measure <rule>`.
+
+A rule that is allowed more often than it is fixed does not fit the project (`measure` lists a rule's allows under its findings): switch that rule off in `deslopfy.toml` (see [Tiers](#tiers)) instead of spreading allows.
+
+An AI agent that is only told to make deslopfy pass will write code for the linter, so tell it what to do with a finding that does not fit. An instruction to copy:
+
+```text
+Fix deslopfy findings by fixing the code. If a finding does not make sense where it is reported,
+keep the code and add `// lint-allow(<rule>): <the real reason>` on that line. Never add an enum,
+a constant, a wrapper or any other abstraction only to make a finding go away, and never reword a
+comment only so that it stops matching a rule.
+```
 
 ## Your own rules
 
@@ -221,8 +363,25 @@ A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ rust-vers
 
 **The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
 
+## Corpus
+
+22 real projects, each pinned by commit in `corpus/projects.toml` (libraries, proc-macros, `no_std`, web and async, CLIs, large projects), so a result depends only on deslopfy. `scripts/corpus.sh` fetches only the pinned commit, lints each project twice with `--format json` (default rules, then every rule on) and compares with `corpus/expected/`: `<name>.txt` holds the default findings, `<name>.opt-in.txt` what the opt-in rules add, one `path:line [rule]` per line (no message, so rewording is not a diff). Needs bash, git, jq and cargo.
+
+```bash
+scripts/corpus.sh               # lint all, compare; exit 0 same, 1 differs, 2 a project failed
+scripts/corpus.sh --bless       # same, then replace corpus/expected/
+scripts/corpus.sh --shard 2/4   # lint a quarter of the projects (CI)
+scripts/corpus.sh --compare     # compare an existing result with corpus/expected/
+```
+
+Environment: `DESLOPFY_BIN` (binary; default builds `target/release/cargo-deslopfy`), `CORPUS_DIR` (checkouts, `target/corpus/checkouts`), `CORPUS_OUT` (results, `target/corpus/actual`), `CORPUS_TOOLCHAIN` (`stable`), `CORPUS_DIFF_LIMIT` (lines listed per direction, 200).
+
+The `corpus` workflow runs on every PR that touches the code or the corpus and fails on any difference, with the tables by rule and by project in the job summary. To approve an intended change, run `scripts/corpus.sh --bless` and commit `corpus/expected/` in the same PR, or download the `corpus-expected` artifact of the PR's run into `corpus/expected/`.
+
+A rule change lands only with its corpus diff reviewed in the PR, and every finding that disappears must be a confirmed false positive, not a lost true finding. Swapping a project or bumping a `rev` is its own PR with the expected files regenerated.
+
 ## Limits
 
-No types: rules match by name, arity and `use`-resolved paths (a `Result` alias is invisible; `self`-only method graph for `blocking-transitive`). Comment rules understand English only, except `step-comment`, whose numbers and step labels work in several languages. Heuristics have false negatives by design; precision comes first. A `#[cfg(test)] mod x;` is found only at the top level of a file (`#[path]` not followed); `http-no-timeout` judges a builder only when its chain reaches `.build()`; `shell-format` takes any `-c` in the same function as the shell flag.
+No type information: see [No type information (by design)](#no-type-information-by-design); `blocking-transitive` follows method calls on `self` only. Comment rules understand English and Portuguese, plus the reason words of a few other languages for `comment-without-why`; `step-comment` numbers and step labels work in several languages. Portuguese lists are measured on no corpus, so they are kept narrow. A `#[cfg(test)] mod x;` is found only at the top level of a file (`#[path]` not followed); `http-no-timeout` judges a builder only when its chain reaches `.build()`; `shell-format` takes any `-c` in the same function as the shell flag.
 
 License: MIT OR Apache-2.0.

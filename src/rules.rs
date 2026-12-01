@@ -1,11 +1,14 @@
 //! The one table of built-in rules. Moving a rule between tiers, or adding one, is an edit here
 //! and nowhere else: `rules`, the config checks and the `lint-allow` placement all read it.
 
-/// How much a project may change whether a rule runs. The tier is the rule's identity: the core
-/// rules are what the tool is for, so a config file cannot quietly switch them off.
+/// How much a project may change whether a rule runs.
+///
+/// The tier is the rule's identity: the core rules are what the tool is for, so only an explicit
+/// `{ off = "<reason>" }` in `deslopfy.toml` switches them off, and every run says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    /// Always on. `deslopfy.toml` cannot disable it; only `// lint-allow` on one line can.
+    /// On unless `deslopfy.toml` gives it `{ off = "<reason>" }`, which every run reports; a
+    /// plain `"off"` is refused, and `// lint-allow` on one line works as for any rule.
     Core,
     /// On unless `deslopfy.toml` turns it off.
     Default,
@@ -156,8 +159,9 @@ pub fn is_builtin(name: &str) -> bool {
 }
 
 /// The owner-approved classification. Core catches real bugs or tests that cannot fail with high
-/// precision and cannot be configured away; default is on but opinionated or costly to adopt, so
-/// a project may turn it off; opt-in is noisy, English-only or a house style, so it starts off.
+/// precision and is on unless a project turns it off with `{ off = "<reason>" }`, which every run
+/// reports; default is on but opinionated or costly to adopt, so a project may turn it off;
+/// opt-in is noisy, tied to a language or a house style, so it starts off.
 pub const RULES: [RuleInfo; 50] = [
     rule(
         "comment-without-why",
@@ -194,7 +198,7 @@ pub const RULES: [RuleInfo; 50] = [
     rule(
         "todo-marker",
         Tier::Default,
-        "`TODO`/`FIXME`/`XXX`/`HACK` in a comment without an issue reference; finish the work or delete the comment",
+        "`TODO`/`FIXME`/`XXX`/`HACK`, or a `FAZER:`/`PENDENTE:` label, in a comment without an issue reference; finish the work or delete the comment",
         "a marker without an issue number records work nobody tracks and is rarely done",
         "finish the work or delete the comment",
     )

@@ -1362,11 +1362,13 @@ fn calls_log_macro(body: &SyntaxNode) -> bool {
 }
 
 const GENERIC_RULE: &str = "generic-error-message";
-/// Words that never say what failed. A message made only of these (and stopwords) is the same
-/// message for every failure: this is a floor, so "an error occurred while processing the
-/// request" is caught and a generic sentence with one specific word passes. `invalid`, `input`,
-/// `data` and `value` stay out until measuring shows they cause no false findings.
-const GENERIC_WORDS: [&str; 25] = [
+/// Words that never say what failed, in English and Portuguese. A message made only of these
+/// (and stopwords) is the same message for every failure: this is a floor, so "an error occurred
+/// while processing the request" is caught and a generic sentence with one specific word passes.
+/// `invalid`, `input`, `data` and `value` stay out until measuring shows they cause no false
+/// findings; `algo` stays out because it is also short for algorithm, so only the phrase in
+/// [`ALGO_PHRASE`] counts.
+const GENERIC_WORDS: [&str; 35] = [
     "error",
     "errors",
     "occurred",
@@ -1392,10 +1394,23 @@ const GENERIC_WORDS: [&str; 25] = [
     "oops",
     "issue",
     "problem",
+    "erro",
+    "erros",
+    "falha",
+    "falhas",
+    "desconhecido",
+    "desconhecida",
+    "ocorreu",
+    "deu",
+    "errado",
+    "ruim",
 ];
-const FILLER_WORDS: [&str; 24] = [
+/// `algo deu errado` is generic, but `unknown algo` names an algorithm, so the word is dropped
+/// only inside this phrase.
+const ALGO_PHRASE: &str = "algo deu errado";
+const FILLER_WORDS: [&str; 28] = [
     "a", "an", "the", "while", "during", "to", "of", "in", "on", "at", "for", "with", "and", "or",
-    "is", "was", "has", "have", "been", "be", "it", "this", "that", "s",
+    "is", "was", "has", "have", "been", "be", "it", "this", "that", "s", "um", "uma", "o", "ao",
 ];
 const LOG_AND_ERROR_MACROS: [&str; 5] = ["anyhow", "bail", "eyre", "format_err", "panic"];
 const CONTEXT_METHODS: [&str; 5] = [
@@ -1410,7 +1425,7 @@ fn is_generic_message(text: &str, extra: &[String]) -> bool {
     if text.contains('{') {
         return false;
     }
-    let lower = text.to_lowercase();
+    let lower = text.to_lowercase().replace(ALGO_PHRASE, "deu errado");
     let content: Vec<&str> = lower
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty() && !FILLER_WORDS.contains(word))

@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_core_rule_in_the_config_exits_2_and_names_lint_allow() {
+    fn a_plain_off_on_a_core_rule_exits_2_and_shows_the_explicit_form() {
         let project = Project::new(
             "core_in_config",
             &[
@@ -289,11 +289,11 @@ mod tests {
         assert_eq!(
             output.status.code(),
             Some(2),
-            "core rules are not configurable"
+            "a plain off on a core rule is refused"
         );
         assert!(
-            stderr(&output).contains("lint-allow"),
-            "says what to do: {}",
+            stderr(&output).contains("{ off = ") && stderr(&output).contains("lint-allow"),
+            "shows the explicit form and the per-line escape: {}",
             stderr(&output)
         );
     }
@@ -572,6 +572,166 @@ mod tests {
         assert!(
             printed.contains("deslopfy: 1 violation(s) in 1 of 1 file(s)"),
             "summary: {printed}"
+        );
+    }
+
+    /// Only `test-cannot-fail` reports this: the early `return` before the assert.
+    const CORE_FINDING: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn early_return() {\n        if skip() {\n            return;\n        }\n        assert!(run(), \"runs\");\n    }\n}\n";
+
+    const CORE_OFF_REASON: &str = "our tests skip on purpose";
+
+    fn core_off_config() -> String {
+        format!("[rules]\ntest-cannot-fail = {{ off = \"  {CORE_OFF_REASON} \" }}\n")
+    }
+
+    #[test]
+    fn a_core_rule_off_with_a_reason_passes_and_every_run_says_so() {
+        let project = Project::new("core_off_reason", &[("src/lib.rs", CORE_FINDING)]);
+        let without = project.run(&[]);
+        assert_eq!(
+            without.status.code(),
+            Some(1),
+            "the core finding fails without config: {}",
+            stdout(&without)
+        );
+        assert!(
+            stdout(&without).contains("[test-cannot-fail]"),
+            "it is that rule: {}",
+            stdout(&without)
+        );
+        project.write("deslopfy.toml", &core_off_config());
+        let with = project.run(&[]);
+        assert_eq!(
+            with.status.code(),
+            Some(0),
+            "the warning does not change a clean exit: {}",
+            stdout(&with)
+        );
+        let expected = format!(
+            "deslopfy: warning: core rule test-cannot-fail is off (deslopfy.toml): {CORE_OFF_REASON}\n"
+        );
+        assert!(
+            stderr(&with).contains(&expected),
+            "warning line: {}",
+            stderr(&with)
+        );
+    }
+
+    #[test]
+    fn a_core_rule_off_without_a_reason_says_no_reason_given() {
+        let project = Project::new(
+            "core_off_empty",
+            &[
+                ("src/lib.rs", ""),
+                (
+                    "deslopfy.toml",
+                    "[rules]\nresult-to-default = { off = \"\" }\n",
+                ),
+            ],
+        );
+        let output = project.run(&[]);
+        assert_eq!(output.status.code(), Some(0), "still clean");
+        assert!(
+            stderr(&output).contains(
+                "deslopfy: warning: core rule result-to-default is off (deslopfy.toml): (no reason given)\n"
+            ),
+            "warning line: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn another_finding_still_exits_1_beside_a_disabled_core_rule() {
+        let source = format!("{CORE_FINDING}{SHORT_NAME}");
+        let config = core_off_config();
+        let project = Project::new(
+            "core_off_other",
+            &[
+                ("src/lib.rs", source.as_str()),
+                ("deslopfy.toml", config.as_str()),
+            ],
+        );
+        let output = project.run(&[]);
+        let printed = stdout(&output);
+        assert_eq!(output.status.code(), Some(1), "the todo still fails");
+        assert!(
+            printed.contains("[todo-marker]") && !printed.contains("[test-cannot-fail]"),
+            "only the other rule reports: {printed}"
+        );
+        assert!(
+            stderr(&output).contains("core rule test-cannot-fail is off"),
+            "the warning is still printed: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn json_carries_the_disabled_core_rules_and_an_empty_array_without_config() {
+        let project = Project::new("core_off_json", &[("src/lib.rs", "")]);
+        let document = || -> serde_json::Value {
+            serde_json::from_str(&stdout(&project.run(&["--format", "json"])))
+                .expect("stdout is one JSON document")
+        };
+        assert_eq!(
+            document().get("disabled_core"),
+            Some(&serde_json::json!([])),
+            "an empty array when nothing is off"
+        );
+        project.write("deslopfy.toml", &core_off_config());
+        let disabled = document();
+        assert_eq!(
+            disabled.get("disabled_core"),
+            Some(&serde_json::json!([
+                { "rule": "test-cannot-fail", "reason": CORE_OFF_REASON }
+            ])),
+            "rule and trimmed reason: {disabled}"
+        );
+    }
+
+    #[test]
+    fn github_format_prints_a_warning_command_per_disabled_core_rule() {
+        let project = Project::new(
+            "core_off_github",
+            &[
+                ("src/lib.rs", ""),
+                (
+                    "deslopfy.toml",
+                    "[rules]\nresult-to-default = { off = \"\" }\n",
+                ),
+            ],
+        );
+        let output = project.run(&["--format", "github"]);
+        assert_eq!(output.status.code(), Some(0), "a warning is not a failure");
+        assert_eq!(
+            stdout(&output).lines().next(),
+            Some(
+                "::warning::core rule result-to-default is off (deslopfy.toml): (no reason given)"
+            ),
+            "annotation first: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn rules_shows_a_disabled_core_rule_as_off_configured() {
+        let config = core_off_config();
+        let project = Project::new(
+            "core_off_rules",
+            &[("src/lib.rs", ""), ("deslopfy.toml", config.as_str())],
+        );
+        let output = project.run(&["rules"]);
+        let listing = stdout(&output);
+        let row = listing
+            .lines()
+            .find(|line| line.starts_with("test-cannot-fail"))
+            .map(|line| line.split_whitespace().take(3).collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert_eq!(row, ["test-cannot-fail", "core", "off"], "core and off");
+        assert!(listing.contains("off (configured)"), "{listing}");
+        assert!(
+            stderr(&output).contains("core rule test-cannot-fail is off"),
+            "rules warns too: {}",
+            stderr(&output)
         );
     }
 

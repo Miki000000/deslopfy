@@ -29,10 +29,10 @@ pub struct Options {
     /// project-specific names such as a vendor's cookie.
     pub extra_field_words: Vec<String>,
     /// `comment-without-why`: words that state a reason in the project's language, added to the
-    /// built-in English ones (`because`, `since`, ..).
+    /// built-in English and Portuguese ones (`because`, `since`, `porque`, ..).
     pub extra_why_words: Vec<String>,
     /// `generic-error-message`: words of the project's language that never say what failed,
-    /// added to the built-in English ones.
+    /// added to the built-in English and Portuguese ones.
     pub extra_generic_words: Vec<String>,
     /// `bool-literal-arg`: whether calls in test code are left alone.
     pub bool_literal_skip_tests: bool,
@@ -86,19 +86,19 @@ pub struct Config {
     /// Rule options; read by the rules through [`crate::SourceFile::options`].
     pub options: Options,
     explanations_optional: bool,
+    disabled_core: BTreeMap<&'static str, String>,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
 enum Switch {
     On,
     Off,
+    OffBecause(String),
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Raw {
-    rules: BTreeMap<String, Switch>,
+    rules: BTreeMap<String, toml::Value>,
     paths: RawPaths,
     options: RawOptions,
     #[serde(rename = "require-why-and-fix")]
@@ -205,6 +205,24 @@ impl RawOptions {
     }
 }
 
+fn classify(name: &str, value: &toml::Value) -> Result<Switch, Error> {
+    if value.as_str() == Some("on") {
+        return Ok(Switch::On);
+    }
+    if value.as_str() == Some("off") {
+        return Ok(Switch::Off);
+    }
+    if let Some(table) = value.as_table()
+        && table.len() == 1
+        && let Some(reason) = table.get("off").and_then(toml::Value::as_str)
+    {
+        return Ok(Switch::OffBecause(reason.trim().to_owned()));
+    }
+    Err(Error::Setup(format!(
+        "{FILE_NAME}: `{name}` in [rules] must be `\"on\"`, `\"off\"` or `{{ off = \"<why>\" }}`"
+    )))
+}
+
 /// Every option table that is not a built-in rule's must name a rule of a custom check, and
 /// hold only the keys that rule declares, with the types it declares, or a typo would silently
 /// configure nothing.
@@ -289,12 +307,13 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// An unknown table, key, rule or option, a core rule under `[rules]`, or a switch other than
-    /// `"on"`/`"off"`; the message says what to change.
+    /// An unknown table, key, rule or option, a core rule given `"on"` or a plain `"off"`, or a
+    /// `[rules]` value other than `"on"`, `"off"` or `{ off = "<reason>" }`; the message says what
+    /// to change.
     pub fn parse(text: &str, rules: &[RuleInfo]) -> Result<Self, Error> {
         let raw: Raw = toml::from_str(text).map_err(Error::Config)?;
         let mut config = Self::defaults(rules);
-        for (name, switch) in &raw.rules {
+        for (name, value) in &raw.rules {
             let rule = rules.iter().find(|rule| rule.name == name).ok_or_else(|| {
                 let valid: Vec<&str> = rules.iter().map(|rule| rule.name).collect();
                 Error::Setup(format!(
@@ -302,15 +321,7 @@ impl Config {
                     valid.join(", ")
                 ))
             })?;
-            if rule.tier == Tier::Core {
-                return Err(Error::Setup(format!(
-                    "{FILE_NAME}: `{name}` is a core rule and cannot be configured; remove it from [rules], or suppress one line with `// lint-allow({name}): <reason>`"
-                )));
-            }
-            match switch {
-                Switch::On => config.enabled.extend([rule.name]),
-                Switch::Off => config.enabled.retain(|enabled| *enabled != rule.name),
-            }
+            config.apply(rule, classify(name, value)?)?;
         }
         config.exclude = raw.paths.exclude;
         check_custom_tables(&raw.options, rules)?;
@@ -359,8 +370,44 @@ impl Config {
     }
 
     /// Turns a rule on whatever its tier says; `measure` uses it to size a rule that is still off.
+    /// A core rule it turns on stops counting as disabled, since it is running.
     pub fn enable(&mut self, rule: &'static str) {
         self.enabled.extend([rule]);
+        self.disabled_core.retain(|name, _| *name != rule);
+    }
+
+    /// The core rules `deslopfy.toml` turned off with `{ off = ".." }`, by rule name, each with
+    /// its trimmed reason, so every command can say out loud what a run is not checking.
+    pub fn disabled_core(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.disabled_core
+            .iter()
+            .map(|(rule, reason)| (*rule, reason.as_str()))
+    }
+
+    fn apply(&mut self, rule: &RuleInfo, switch: Switch) -> Result<(), Error> {
+        let name = rule.name;
+        let core = rule.tier == Tier::Core;
+        match switch {
+            Switch::On if core => {
+                return Err(Error::Setup(format!(
+                    "{FILE_NAME}: `{name}` is a core rule and already on; remove the line from [rules]"
+                )));
+            }
+            Switch::Off if core => {
+                return Err(Error::Setup(format!(
+                    "{FILE_NAME}: `{name}` is a core rule, so `\"off\"` does not switch it off; to turn it off on your own account write `{name} = {{ off = \"<why>\" }}`, or suppress one line with `// lint-allow({name}): <reason>`"
+                )));
+            }
+            Switch::On => self.enabled.extend([name]),
+            Switch::Off => self.enabled.retain(|enabled| *enabled != name),
+            Switch::OffBecause(reason) => {
+                self.enabled.retain(|enabled| *enabled != name);
+                if core {
+                    self.disabled_core.extend([(name, reason)]);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -462,11 +509,94 @@ mod tests {
 
     #[test]
     fn a_core_rule_in_rules_is_an_error_naming_the_escape() {
-        let error = parse("[rules]\ntest-cannot-fail = \"off\"\n")
-            .expect_err("core is not switchable")
+        let off = parse("[rules]\ntest-cannot-fail = \"off\"\n")
+            .expect_err("core is not switched off by a plain off")
             .to_string();
-        assert!(error.contains("core rule"), "says why: {error}");
-        assert!(error.contains("lint-allow"), "says what to do: {error}");
+        assert!(off.contains("test-cannot-fail"), "names the rule: {off}");
+        assert!(off.contains("{ off = "), "shows the explicit form: {off}");
+        assert!(
+            off.contains("lint-allow"),
+            "shows the per-line escape: {off}"
+        );
+        let on = parse("[rules]\ntest-cannot-fail = \"on\"\n")
+            .expect_err("a core rule is already on")
+            .to_string();
+        assert!(on.contains("test-cannot-fail"), "names the rule: {on}");
+        assert!(on.contains("already on"), "says why: {on}");
+    }
+
+    #[test]
+    fn off_with_a_reason_turns_a_core_rule_off_and_records_it() {
+        let mut config = parse(
+            "[rules]\ntest-cannot-fail = { off = \"  skipped on purpose \" }\nresult-to-default = { off = \"\" }\n",
+        )
+        .expect("the explicit form parses");
+        assert!(!config.is_enabled("test-cannot-fail"), "turned off");
+        let disabled: Vec<(&str, &str)> = config.disabled_core().collect();
+        assert_eq!(
+            disabled,
+            [
+                ("result-to-default", ""),
+                ("test-cannot-fail", "skipped on purpose"),
+            ],
+            "ordered by rule name, reason trimmed"
+        );
+        config.enable("test-cannot-fail");
+        assert!(config.is_enabled("test-cannot-fail"), "enable turns it on");
+        assert_eq!(
+            config.disabled_core().count(),
+            1,
+            "enable removes it from the record"
+        );
+    }
+
+    #[test]
+    fn off_with_a_reason_on_a_non_core_rule_is_not_recorded_as_disabled_core() {
+        let config =
+            parse("[rules]\ntodo-marker = { off = \"legacy\" }\nmagic-number = { off = \"\" }\n")
+                .expect("the explicit form parses on any tier");
+        assert!(!config.is_enabled("todo-marker"), "default turned off");
+        assert!(!config.is_enabled("magic-number"), "opt-in stays off");
+        assert_eq!(config.disabled_core().count(), 0, "none is core");
+    }
+
+    #[test]
+    fn a_custom_core_rule_follows_the_same_mechanism() {
+        let mut rules = RULES.to_vec();
+        rules.push(RuleInfo::new("core-probe", Tier::Core, "s", "w", "f"));
+        let config = Config::parse("[rules]\ncore-probe = { off = \"why\" }\n", &rules)
+            .expect("the explicit form parses");
+        assert!(!config.is_enabled("core-probe"), "turned off");
+        assert_eq!(
+            config.disabled_core().collect::<Vec<_>>(),
+            [("core-probe", "why")],
+            "recorded"
+        );
+        let plain = Config::parse("[rules]\ncore-probe = \"off\"\n", &rules)
+            .expect_err("a plain off is refused")
+            .to_string();
+        assert!(plain.contains("core-probe"), "names the rule: {plain}");
+    }
+
+    #[test]
+    fn a_malformed_switch_is_an_error_naming_the_rule_and_the_forms() {
+        for value in [
+            "\"maybe\"",
+            "true",
+            "{ of = \"\" }",
+            "{ off = 1 }",
+            "{ off = \"\", extra = 1 }",
+            "{ on = \"\" }",
+        ] {
+            let error = parse(&format!("[rules]\nshort-ident = {value}\n"))
+                .expect_err(value)
+                .to_string();
+            assert!(error.contains("short-ident"), "names the rule: {error}");
+            assert!(
+                error.contains("\"on\"") && error.contains("{ off = "),
+                "lists the accepted forms: {error}"
+            );
+        }
     }
 
     #[test]
