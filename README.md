@@ -137,7 +137,7 @@ The blind spots. Each snippet is a fixture (`tests/fixtures/no_type_information.
   async fn wait_blocking() { std::thread::sleep(DELAY); } // blocking-in-async
   ```
 
-  A use that exists only under a feature counts as a use: `silenced-dead-code` leaves an `allow` alone when the item, or a mention of it in its file, sits under a `cfg`, or when every mention of it in the crate sits under a `cfg` the item is not under (a `cfg` attribute, or a file declared by `#[cfg(..)] mod x;`).
+  A use that exists only under a feature counts as a use: `silenced-dead-code` leaves an `allow` alone when the item, or a mention of it in its file, sits under a `cfg`, or when every mention of it in the crate sits under a `cfg` the item is not under (a `cfg` attribute, or a file declared by `#[cfg(..)] mod x;`). For an item of an `impl` or a trait, only mentions written after its type count (`Type::name`, `Type::<T>::name`, `<Type>::name`, `Self::name`, a `use` alias): `.name()` may be another type's method of the same name.
 
 - **Trade-off.** These limits mostly cause **false negatives**: cases deslopfy misses. The rules are written to err on that side. When a limit causes a false positive, use `lint-allow(rule): reason`, or `Check::exempts` in a rule of your own.
 

@@ -204,7 +204,8 @@ pub struct CrateFacts {
     /// Per name production code mentions, the gate of each mention: `""` when every build
     /// compiles it, else the `cfg` that does (`#[cfg(unix)]`, a file declared by
     /// `#[cfg(windows)] mod win;`), so a name used only under other gates than an item's own is
-    /// used in some of its builds alone.
+    /// used in some of its builds alone. A name written after its type is also kept as
+    /// `Type::name` (see [`qualified_mention`]), so a method is not taken for another type's.
     pub(crate) mention_gates: BTreeMap<String, BTreeSet<String>>,
     /// Every function body of the crate by its normalized form, for `duplicate-fn-body`.
     pub(crate) dup_sites: BTreeMap<String, Vec<super::dupes::Site>>,
@@ -641,14 +642,14 @@ impl Project {
             self.cfg_modules
                 .extend(module_bases(file.path, root, super::dead::is_build_cfg));
         }
-        for (file, root, _) in parsed {
+        for (file, root, uses) in parsed {
             let test_file = self.is_test_file(file.path);
             let gates = bases_of(&self.cfg_modules, file.path);
             let facts = self.crates.entry(file.location.krate.clone()).or_default();
             collect_items(facts, file, root, test_file);
             record_mentions(
                 facts,
-                (file.path, root),
+                (file.path, root, uses),
                 test_file,
                 gates.last().map(String::as_str),
             );
@@ -991,7 +992,7 @@ fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &Syntax
 /// `cfg(test)`, or `file_gate`, the base of the `#[cfg(..)] mod x;` that declares the file.
 fn record_mentions(
     facts: &mut CrateFacts,
-    (path, root): (&str, &SyntaxNode),
+    (path, root, uses): (&str, &SyntaxNode, &Uses),
     in_tests_dir: bool,
     file_gate: Option<&str>,
 ) {
@@ -1013,6 +1014,13 @@ fn record_mentions(
             .map(|scope| format!("{path}@{}", u32::from(scope.start())))
             .or_else(|| file_gate.map(str::to_owned))
             .unwrap_or_default();
+        if let Some(qualified) = qualified_mention(&name, uses) {
+            facts
+                .mention_gates
+                .entry(qualified)
+                .or_default()
+                .extend([gate.clone()]);
+        }
         facts
             .mention_gates
             .entry(mentioned.clone())
@@ -1020,6 +1028,36 @@ fn record_mentions(
             .extend([gate]);
         facts.prod_refs.extend([mentioned]);
     }
+}
+
+/// `Type::name` for a name written after its type: `Type::name`, `Type::<T>::name`,
+/// `<Type>::name`, `Self::name` with `Self` taken from the `impl`, and an alias resolved through
+/// the file's `use`. A method call (`.name()`) says nothing of its type, so it has none.
+pub fn qualified_mention(name: &ast::NameRef, uses: &Uses) -> Option<String> {
+    let path = name
+        .syntax()
+        .parent()
+        .and_then(ast::PathSegment::cast)?
+        .syntax()
+        .parent()
+        .and_then(ast::Path::cast)?;
+    let qualifier = path.qualifier()?;
+    let owner_path = if let ast::PathSegmentKind::Type {
+        type_ref: Some(ast::Type::PathType(anchor)),
+        trait_ref: None,
+    } = qualifier.segment()?.kind()?
+    {
+        anchor.path()?
+    } else {
+        qualifier
+    };
+    let owner = uses.resolve(&owner_path)?.pop()?;
+    let owner = if owner == "Self" {
+        enclosing_type(name.syntax())?
+    } else {
+        owner
+    };
+    Some(format!("{owner}::{}", name.text()))
 }
 
 /// Marks each `macro_rules!` with an arm that writes something able to fail a test.

@@ -11,7 +11,7 @@ use super::attrs;
 use super::comments;
 use super::dupes;
 use super::hygiene;
-use super::project::{CrateFacts, FileFacts};
+use super::project::{CrateFacts, FileFacts, enclosing_type};
 
 const RULE: &str = "silenced-dead-code";
 const WRITE_ONLY_RULE: &str = "write-only-field";
@@ -302,7 +302,8 @@ fn is_placeholder(target: &SyntaxNode, name: Option<&str>) -> bool {
 
 /// An allow on or about code that exists only in some builds: what it silences cannot be told
 /// from here. A name the crate mentions only under gates the item's own file is not under counts
-/// too, wherever those mentions are.
+/// too, wherever those mentions are; an item of an `impl` or a trait counts only mentions written
+/// after its type (`Type::name`), since `.name()` may be another type's method.
 fn conditional(
     attr: &ast::Attr,
     target: &SyntaxNode,
@@ -310,8 +311,10 @@ fn conditional(
     file: &FileFacts<'_>,
 ) -> bool {
     let gated_only = |known: &str| {
+        let key = enclosing_type(target)
+            .map_or_else(|| known.to_owned(), |owner| format!("{owner}::{known}"));
         file.facts
-            .and_then(|facts| facts.mention_gates.get(known))
+            .and_then(|facts| facts.mention_gates.get(&key))
             .is_some_and(|gates| {
                 gates
                     .iter()
@@ -584,7 +587,8 @@ fn member_message(
         if has_fields {
             // Unsure because a field read through a pattern binding is no read the facts see.
             return Some(Verdict::Unsure.say(format!(
-                "remove the `#[allow({lint})]`: if the fields of `{known}` are read it suppresses nothing, and if one is not rustc will say so; then read it or delete it"
+                "remove the `#[allow({lint})]`: if the fields of `{known}` are read it suppresses nothing, and if one is not rustc will say so; then read it or delete it{}",
+                feature_only_fix(lint)
             )));
         }
     }
@@ -641,7 +645,8 @@ fn classify_used(
     if named_in_production && (is_method || shares_name) {
         // Without types the use found by name may belong to std's `push` or to a same-named twin, so say neither.
         return Verdict::Unsure.say(format!(
-            "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+            "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up{}",
+            feature_only_fix(lint)
         ));
     }
     if named_in_production {
@@ -664,12 +669,21 @@ fn classify_used(
     ))
 }
 
+/// The fix when the use exists only with a feature, which an unsure verdict cannot rule out:
+/// removing the allow there brings the warning back in the builds without it.
+fn feature_only_fix(lint: &str) -> String {
+    format!(
+        "; if it is used only with a feature, write `#[cfg_attr(not(feature = \"..\"), allow({lint}))]` instead"
+    )
+}
+
 /// For a field, what counts as use is a read: a struct literal that fills it and an assignment
 /// to it do not make rustc stop saying it is never read.
 fn field_message(name: &str, lint: &str, facts: Option<&CrateFacts>) -> (Verdict, String) {
     if facts.is_some_and(|known| known.field_reads.contains(name)) {
         return Verdict::Unsure.say(format!(
-            "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+            "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up{}",
+            feature_only_fix(lint)
         ));
     }
     Verdict::Dead.say(format!(
