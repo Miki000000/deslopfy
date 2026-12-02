@@ -162,7 +162,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// precision and is on unless a project turns it off with `{ off = "<reason>" }`, which every run
 /// reports; default is on but opinionated or costly to adopt, so a project may turn it off;
 /// opt-in is noisy, tied to a language or a house style, so it starts off.
-pub const RULES: [RuleInfo; 50] = [
+pub const RULES: [RuleInfo; 52] = [
     rule(
         "comment-without-why",
         Tier::OptIn,
@@ -486,6 +486,13 @@ pub const RULES: [RuleInfo; 50] = [
         "wire the item up or delete it; if only tests use it, put `#[cfg(test)]` on it",
     ),
     rule(
+        "write-only-field",
+        Tier::Default,
+        "a `pub` field of a library with `publish = false` that no crate of the workspace reads; read it or delete it",
+        "rustc takes every `pub` field for API and never says it is unread, so a value is computed, stored and ignored",
+        "read the field where it matters, or delete it and the code that fills it",
+    ),
+    rule(
         "step-comment",
         Tier::OptIn,
         "a function that narrates its steps in numbered comments (`// 1.`, `// 2)`, `// Step 3:`); extract each step into a named function",
@@ -499,6 +506,13 @@ pub const RULES: [RuleInfo; 50] = [
         "a function whose body is another's with the locals renamed; extract the shared code",
         "a fix made in one copy is missed in the other, and the copies drift apart",
         "extract the shared code into one function (or a generic or a macro for impls)",
+    ),
+    rule(
+        "duplicate-const",
+        Tier::Default,
+        "a const of a module declared again with the same name, type and value in the same crate; keep one and import it",
+        "a change made to one copy is missed in the other, and the copies drift apart",
+        "keep one declaration and import it where the copies were",
     ),
     rule(
         "generic-error-message",

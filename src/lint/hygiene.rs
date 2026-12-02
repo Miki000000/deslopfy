@@ -525,13 +525,13 @@ pub fn attr_explained(attr: &ast::Attr) -> bool {
                 None
             }
         });
-    attr_trailing_note(attr)
+    attr_trailing_comment(attr).is_some()
         || above
             .is_some_and(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
 }
 
-/// A `//` comment after the attribute on its line.
-pub fn attr_trailing_note(attr: &ast::Attr) -> bool {
+/// The `//` comment after the attribute on its line, unless it is a `lint-allow`.
+pub fn attr_trailing_comment(attr: &ast::Attr) -> Option<SyntaxToken> {
     attr.syntax()
         .last_token()
         .and_then(|last| last.next_token())
@@ -544,7 +544,7 @@ pub fn attr_trailing_note(attr: &ast::Attr) -> bool {
                 None
             }
         })
-        .is_some_and(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
+        .filter(|tok| tok.kind() == SyntaxKind::COMMENT && !super::is_allow(tok.text()))
 }
 
 /// Lints in `#[allow(a, b::c, reason = "..")]`, each as written (`clippy::all`), with whether

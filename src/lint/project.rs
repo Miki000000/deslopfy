@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ra_ap_syntax::ast::{
     self, AstNode as _, HasGenericArgs as _, HasName as _, HasVisibility as _,
 };
-use ra_ap_syntax::{Parse, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{Parse, SyntaxKind, SyntaxNode, TextRange};
 
 use super::blocking::{self, Site};
 use super::paths::{Uses, segments};
@@ -20,6 +20,9 @@ pub struct SourceRef<'a> {
     pub location: &'a Location,
     /// The package's declared minimum Rust version, if any.
     pub rust_version: Option<&'a str>,
+    /// Whether the package may go to a registry, so its `pub` items are read outside the
+    /// workspace.
+    pub published: bool,
 }
 
 /// Which crate a file belongs to and its module path in it. `src/` is one crate (library and
@@ -62,12 +65,24 @@ impl Location {
 #[derive(Debug, Default)]
 pub struct Project {
     crates: BTreeMap<String, CrateFacts>,
+    workspace: WorkspaceFacts,
     /// `src/a/tests` for a `#[cfg(test)] mod tests;` in `src/a.rs`: the file `<it>.rs` and
     /// everything under `<it>/` is test code although no attribute in it says so.
     test_modules: BTreeSet<String>,
+    /// Same for a `mod x;` under another `cfg` (`#[cfg(unix)] mod unix;`): code only some builds
+    /// compile.
+    cfg_modules: BTreeSet<String>,
     /// Each file's parse by path, so the tree of a file is built once for the project, the
     /// rules and the syntax-error warning.
     parses: BTreeMap<String, Parse<ast::SourceFile>>,
+}
+
+/// Facts across every crate of the workspace: a member's `pub` field may be read only by
+/// another member.
+#[derive(Debug, Default)]
+pub struct WorkspaceFacts {
+    /// Field names read in any crate, test code included.
+    pub(crate) field_reads: BTreeSet<String>,
 }
 
 const _: () = {
@@ -186,8 +201,16 @@ pub struct CrateFacts {
     /// so an item can be told dead (named nowhere) from used only by tests.
     pub(crate) prod_refs: BTreeSet<String>,
     pub(crate) test_refs: BTreeSet<String>,
+    /// Per name production code mentions, the gate of each mention: `""` when every build
+    /// compiles it, else the `cfg` that does (`#[cfg(unix)]`, a file declared by
+    /// `#[cfg(windows)] mod win;`), so a name used only under other gates than an item's own is
+    /// used in some of its builds alone.
+    pub(crate) mention_gates: BTreeMap<String, BTreeSet<String>>,
     /// Every function body of the crate by its normalized form, for `duplicate-fn-body`.
     pub(crate) dup_sites: BTreeMap<String, Vec<super::dupes::Site>>,
+    /// Every const of a module outside test code by `name: type = value`, for
+    /// `duplicate-const`.
+    pub(crate) const_sites: BTreeMap<String, Vec<super::dupes::Site>>,
     /// Field names read somewhere: `x.name` not being assigned, or named in a pattern. A field
     /// only written in a struct literal or by `=` is never read.
     pub(crate) field_reads: BTreeSet<String>,
@@ -200,6 +223,8 @@ pub struct CrateFacts {
     /// reachable from outside from one only the crate itself can see.
     pub(crate) pub_modules: BTreeSet<String>,
     pub(crate) has_lib: bool,
+    /// Whether the package may go to a registry, so code outside the workspace reads its API.
+    pub(crate) published: bool,
     /// Top-level modules declared in `src/lib.rs` and in `src/main.rs`: one declared in both is
     /// compiled twice, once per crate, and each compilation judges what is dead on its own.
     pub(crate) lib_modules: BTreeSet<String>,
@@ -563,9 +588,13 @@ impl FileOrigin {
 #[derive(Debug)]
 pub struct FileFacts<'p> {
     pub facts: Option<&'p CrateFacts>,
+    pub workspace: &'p WorkspaceFacts,
     pub origin: FileOrigin,
     /// Whether the whole file is test code: under `tests/`, or declared by a test-only `mod x;`.
     pub is_test_file: bool,
+    /// The bases of the `#[cfg(..)] mod x;` declarations the file sits under: code there is
+    /// compiled with the file in every build that compiles the file.
+    pub gates: Vec<String>,
 }
 
 impl Project {
@@ -582,19 +611,7 @@ impl Project {
                 (file, root, uses)
             })
             .collect();
-        for (file, root, _) in &parsed {
-            project
-                .test_modules
-                .extend(test_module_bases(file.path, root));
-        }
-        for (file, root, _) in &parsed {
-            let test_file = project.is_test_file(file.path);
-            let facts = project
-                .crates
-                .entry(file.location.krate.clone())
-                .or_default();
-            collect_items(facts, file, root, test_file);
-        }
+        project.collect(&parsed);
         for (file, root, uses) in &parsed {
             if let Some(facts) = project.crates.get_mut(&file.location.krate) {
                 let fields = field_types(facts, root, uses);
@@ -612,6 +629,35 @@ impl Project {
         }
         project.record_reach(&parsed);
         project
+    }
+
+    /// The passes that need only the files themselves: which `mod x;` declarations gate a file
+    /// behind a test or another `cfg`, then each crate's items and mentions, then the field reads
+    /// of the whole workspace.
+    fn collect(&mut self, parsed: &[(&SourceRef<'_>, SyntaxNode, Uses)]) {
+        for (file, root, _) in parsed {
+            self.test_modules
+                .extend(module_bases(file.path, root, super::attrs::is_test_attr));
+            self.cfg_modules
+                .extend(module_bases(file.path, root, super::dead::is_build_cfg));
+        }
+        for (file, root, _) in parsed {
+            let test_file = self.is_test_file(file.path);
+            let gates = bases_of(&self.cfg_modules, file.path);
+            let facts = self.crates.entry(file.location.krate.clone()).or_default();
+            collect_items(facts, file, root, test_file);
+            record_mentions(
+                facts,
+                (file.path, root),
+                test_file,
+                gates.last().map(String::as_str),
+            );
+        }
+        self.workspace.field_reads = self
+            .crates
+            .values()
+            .flat_map(|facts| facts.field_reads.iter().cloned())
+            .collect();
     }
 
     /// Groups every async call site of the crate by the blocking leaf its chain ends in.
@@ -639,12 +685,7 @@ impl Project {
     /// Whether the whole file is test code: under a `tests/` directory, or the file of a
     /// `mod x;` that carries a test attribute in its parent.
     pub fn is_test_file(&self, path: &str) -> bool {
-        let declared = |base: &str| self.test_modules.contains(base);
-        super::is_test_path(path)
-            || path.strip_suffix(".rs").is_some_and(declared)
-            || path
-                .match_indices('/')
-                .any(|(slash, _)| path.get(..slash).is_some_and(declared))
+        super::is_test_path(path) || declared_under(&self.test_modules, path)
     }
 
     /// The parse made when the project was built, if `path` was part of it.
@@ -656,16 +697,19 @@ impl Project {
     pub fn file(&self, source: &SourceRef<'_>) -> FileFacts<'_> {
         FileFacts {
             facts: self.crates.get(&source.location.krate),
+            workspace: &self.workspace,
             origin: FileOrigin::new(source.location),
             is_test_file: self.is_test_file(source.path),
+            gates: bases_of(&self.cfg_modules, source.path),
         }
     }
 }
 
-/// The path (without `.rs`) of each file a body-less `#[cfg(test)] mod name;` of this file
-/// declares, with `<module dir>/name` as `src/a/name` for `src/a.rs` and `src/a/mod.rs`.
+/// The path (without `.rs`) of each file a body-less `mod name;` of this file declares under an
+/// attribute that `gate` accepts, with `<module dir>/name` as `src/a/name` for `src/a.rs` and
+/// `src/a/mod.rs`.
 /// shortcut: `lib.rs` and `main.rs` count as the module dir's root wherever they are.
-fn test_module_bases(path: &str, root: &SyntaxNode) -> Vec<String> {
+fn module_bases(path: &str, root: &SyntaxNode, gate: fn(&ast::Attr) -> bool) -> Vec<String> {
     let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
     let module_dir = match file {
         "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
@@ -681,9 +725,7 @@ fn test_module_bases(path: &str, root: &SyntaxNode) -> Vec<String> {
     root.children()
         .filter_map(ast::Module::cast)
         .filter(|module| module.item_list().is_none())
-        .filter(|module| {
-            super::attrs::attrs_of(module.syntax()).any(|attr| super::attrs::is_test_attr(&attr))
-        })
+        .filter(|module| super::attrs::attrs_of(module.syntax()).any(|attr| gate(&attr)))
         .filter_map(|module| Some(module.name()?.text().to_owned()))
         .map(|name| {
             if module_dir.is_empty() {
@@ -692,6 +734,21 @@ fn test_module_bases(path: &str, root: &SyntaxNode) -> Vec<String> {
                 format!("{module_dir}/{name}")
             }
         })
+        .collect()
+}
+
+/// Whether `path` is the file of one of `bases`, or sits in its directory.
+fn declared_under(bases: &BTreeSet<String>, path: &str) -> bool {
+    !bases_of(bases, path).is_empty()
+}
+
+/// Each of `bases` that `path` is the file of or sits in the directory of, outermost first.
+fn bases_of(bases: &BTreeSet<String>, path: &str) -> Vec<String> {
+    path.match_indices('/')
+        .filter_map(|(slash, _)| path.get(..slash))
+        .chain(path.strip_suffix(".rs"))
+        .filter(|base| bases.contains(*base))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -736,7 +793,7 @@ fn collect_items(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode
         .types
         .extend(names_of(root.descendants().filter_map(ast::Trait::cast)));
     record_values(facts, root);
-    record_visibility(facts, file, root, test_file);
+    record_visibility(facts, file, root);
     if !test_file {
         super::dupes::record(facts, file.path, file.text, root);
     }
@@ -851,7 +908,9 @@ fn enclosing_impl_type(node: &SyntaxNode) -> Option<String> {
     Some(ty.path()?.segment()?.name_ref()?.text().to_owned())
 }
 
-/// The fields that are read somewhere, as `x.name` or in a pattern.
+/// The fields that are read somewhere, as `x.name` or in a pattern. A `.name` inside a macro's
+/// tokens (`format!("{}", x.name)`) counts too, since the parser does not see an expression
+/// there.
 fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
     for access in root.descendants().filter_map(ast::FieldExpr::cast) {
         let assigned = access
@@ -873,16 +932,26 @@ fn record_field_reads(facts: &mut CrateFacts, root: &SyntaxNode) {
             facts.field_reads.extend([name.to_string()]);
         }
     }
+    for tree in root.descendants().filter_map(ast::TokenTree::cast) {
+        let after_dot = tree
+            .syntax()
+            .children_with_tokens()
+            .filter_map(ra_ap_syntax::SyntaxElement::into_token)
+            .filter(|tok| matches!(tok.kind(), SyntaxKind::IDENT | SyntaxKind::INT_NUMBER))
+            .filter(|tok| {
+                tok.prev_token()
+                    .is_some_and(|prev| prev.kind() == SyntaxKind::DOT)
+            });
+        facts
+            .field_reads
+            .extend(after_dot.map(|tok| tok.text().to_owned()));
+    }
 }
 
-/// Which names production and test code mention, and which modules are `pub`.
-fn record_visibility(
-    facts: &mut CrateFacts,
-    file: &SourceRef<'_>,
-    root: &SyntaxNode,
-    in_tests_dir: bool,
-) {
+/// Which modules are `pub`, which macros and fields the file uses, and what it builds.
+fn record_visibility(facts: &mut CrateFacts, file: &SourceRef<'_>, root: &SyntaxNode) {
     facts.has_lib |= file.path == "src/lib.rs" || file.path.ends_with("/src/lib.rs");
+    facts.published |= file.published;
     for module in root.descendants().filter_map(ast::Module::cast) {
         let public = module
             .visibility()
@@ -915,13 +984,41 @@ fn record_visibility(
     record_failing_macros(facts, root);
     record_field_reads(facts, root);
     record_constructions(facts, root);
+}
+
+/// Which names production and test code mention, and under which gate each production mention
+/// is compiled: `""` in every build, `path@offset` under a `cfg` attribute other than
+/// `cfg(test)`, or `file_gate`, the base of the `#[cfg(..)] mod x;` that declares the file.
+fn record_mentions(
+    facts: &mut CrateFacts,
+    (path, root): (&str, &SyntaxNode),
+    in_tests_dir: bool,
+    file_gate: Option<&str>,
+) {
+    let gated: Vec<TextRange> = root
+        .descendants()
+        .filter(|node| super::attrs::attrs_of(node).any(|attr| super::dead::is_build_cfg(&attr)))
+        .map(|node| node.text_range())
+        .collect();
     for name in root.descendants().filter_map(ast::NameRef::cast) {
         let mentioned = name.text().to_owned();
         if in_tests_dir || super::attrs::in_test(name.syntax()) {
             facts.test_refs.extend([mentioned]);
-        } else {
-            facts.prod_refs.extend([mentioned]);
+            continue;
         }
+        let range = name.syntax().text_range();
+        let gate = gated
+            .iter()
+            .find(|scope| scope.contains_range(range))
+            .map(|scope| format!("{path}@{}", u32::from(scope.start())))
+            .or_else(|| file_gate.map(str::to_owned))
+            .unwrap_or_default();
+        facts
+            .mention_gates
+            .entry(mentioned.clone())
+            .or_default()
+            .extend([gate]);
+        facts.prod_refs.extend([mentioned]);
     }
 }
 
@@ -1380,6 +1477,7 @@ mod tests {
             text,
             location: &location,
             rust_version: None,
+            published: true,
         };
         let project = Project::build(&[source]);
         let facts = project.file(&source).facts.expect("crate facts");
@@ -1426,6 +1524,7 @@ mod tests {
             text,
             location: &location,
             rust_version: None,
+            published: true,
         };
         let project = Project::build(&[source]);
         let facts = project.file(&source).facts.expect("crate facts");
@@ -1508,6 +1607,7 @@ mod tests {
             text,
             location: &location,
             rust_version: None,
+            published: true,
         };
         let project = Project::build(&[source]);
         for test in [

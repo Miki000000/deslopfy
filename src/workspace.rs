@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::Error;
 use crate::glob;
-use crate::lint::Location;
+use crate::lint::{Location, SourceRef};
 
 /// Directories of a package whose `.rs` files are linted, besides `build.rs`.
 const SOURCE_DIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
@@ -25,6 +25,22 @@ pub struct File {
     pub location: Location,
     /// The package's declared minimum Rust version, if any.
     pub rust_version: Option<String>,
+    /// Whether the package may go to a registry (no `publish = false`), so code outside the
+    /// workspace may read its `pub` items.
+    pub published: bool,
+}
+
+impl File {
+    /// The file as the project model reads it.
+    pub fn source(&self) -> SourceRef<'_> {
+        SourceRef {
+            path: &self.path,
+            text: &self.text,
+            location: &self.location,
+            rust_version: self.rust_version.as_deref(),
+            published: self.published,
+        }
+    }
 }
 
 /// The workspace the command runs in.
@@ -50,6 +66,8 @@ struct Package {
     name: String,
     manifest_path: PathBuf,
     rust_version: Option<String>,
+    /// `None` publishes to any registry; `publish = false` is an empty list.
+    publish: Option<Vec<String>>,
 }
 
 /// Reads the workspace that contains `dir`.
@@ -81,8 +99,7 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
         files.extend(package_files(
             &metadata.workspace_root,
             manifest_dir,
-            &package.name,
-            package.rust_version.as_deref(),
+            package,
             &mut unreadable,
         )?);
     }
@@ -100,8 +117,7 @@ pub fn load(dir: &Path) -> Result<Workspace, Error> {
 fn package_files(
     root: &Path,
     package_dir: &Path,
-    name: &str,
-    rust_version: Option<&str>,
+    package: &Package,
     unreadable: &mut Vec<String>,
 ) -> Result<Vec<File>, Error> {
     let mut paths = Vec::new();
@@ -112,6 +128,10 @@ fn package_files(
     if build_script.is_file() {
         paths.push(build_script);
     }
+    let published = package
+        .publish
+        .as_ref()
+        .is_none_or(|registries| !registries.is_empty());
     let mut files = Vec::new();
     for path in paths {
         let bytes = std::fs::read(&path).map_err(Error::at(&path))?;
@@ -119,8 +139,9 @@ fn package_files(
             Ok(text) => files.push(File {
                 path: slashed(root, &path),
                 text,
-                location: Location::in_package(name, &slashed(package_dir, &path)),
-                rust_version: rust_version.map(str::to_owned),
+                location: Location::in_package(&package.name, &slashed(package_dir, &path)),
+                rust_version: package.rust_version.clone(),
+                published,
             }),
             Err(_) => unreadable.push(slashed(root, &path)),
         }
@@ -195,6 +216,7 @@ mod tests {
                     text: String::new(),
                     location: Location::in_package("pkg", path),
                     rust_version: None,
+                    published: true,
                 })
                 .collect(),
             unreadable: vec!["tests/latin1.rs".to_owned()],

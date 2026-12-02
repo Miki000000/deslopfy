@@ -7,6 +7,8 @@
 //!   `//@ config: options.magic-number.exempt-callees = ["Constraint"]`.
 //! - `//@ rust-version: 1.56` once: the package's declared minimum Rust version, for every file
 //!   of the fixture; without it files have none.
+//! - `//@ publish: false` once: the package is not published, as with `publish = false` in
+//!   `Cargo.toml`; without it the package is published, as cargo's default.
 //! - `//@ file: src/x.rs` starts a source file; all files of a fixture form one project, and
 //!   the path decides which crate and module the file is in. Code before the first `//@ file:`
 //!   is `src/lib.rs`, so a fixture of one file needs no header.
@@ -47,6 +49,7 @@ struct Fixture {
     rules: Vec<String>,
     config: String,
     rust_version: Option<String>,
+    published: bool,
     sections: Vec<Section>,
     problems: Vec<String>,
 }
@@ -93,7 +96,7 @@ impl Section {
 }
 
 /// Directives a `//@` line may start with.
-const DIRECTIVES: [&str; 4] = ["rules", "rust-version", "config", "file"];
+const DIRECTIVES: [&str; 5] = ["rules", "rust-version", "publish", "config", "file"];
 
 fn is_unknown_directive(line: &str) -> bool {
     line.strip_prefix("//@").is_some_and(|directive| {
@@ -104,10 +107,32 @@ fn is_unknown_directive(line: &str) -> bool {
 
 fn unknown_directive(name: &str, index: usize, line: &str) -> String {
     format!(
-        "{name}:{}: unknown directive `{}`; use one of //@ rules:, //@ config:, //@ rust-version: or //@ file:",
+        "{name}:{}: unknown directive `{}`; use one of //@ rules:, //@ config:, //@ rust-version:, //@ publish: or //@ file:",
         index + 1,
         line.trim_end()
     )
+}
+
+/// Applies `raw` to the fixture when it is a known `//@` directive, and says whether it was one.
+fn apply_directive(fixture: &mut Fixture, raw: &str) -> bool {
+    if let Some(rules) = raw.strip_prefix("//@ rules:") {
+        fixture.rules = rules
+            .split(',')
+            .map(|rule| rule.trim().to_owned())
+            .collect();
+    } else if let Some(version) = raw.strip_prefix("//@ rust-version:") {
+        fixture.rust_version = Some(version.trim().to_owned());
+    } else if let Some(value) = raw.strip_prefix("//@ publish:") {
+        fixture.published = value.trim() != "false";
+    } else if let Some(line) = raw.strip_prefix("//@ config:") {
+        fixture.config.push_str(line.trim());
+        fixture.config.push('\n');
+    } else if let Some(path) = raw.strip_prefix("//@ file:") {
+        fixture.sections.push(Section::new(path.trim()));
+    } else {
+        return false;
+    }
+    true
 }
 
 fn parse_fixture(name: String, source: &str) -> Fixture {
@@ -116,6 +141,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
         rules: Vec::new(),
         config: String::new(),
         rust_version: None,
+        published: true,
         sections: Vec::new(),
         problems: Vec::new(),
     };
@@ -126,24 +152,7 @@ fn parse_fixture(name: String, source: &str) -> Fixture {
                 .push(unknown_directive(&fixture.name, index, raw));
             continue;
         }
-        if let Some(rules) = raw.strip_prefix("//@ rules:") {
-            fixture.rules = rules
-                .split(',')
-                .map(|rule| rule.trim().to_owned())
-                .collect();
-            continue;
-        }
-        if let Some(version) = raw.strip_prefix("//@ rust-version:") {
-            fixture.rust_version = Some(version.trim().to_owned());
-            continue;
-        }
-        if let Some(line) = raw.strip_prefix("//@ config:") {
-            fixture.config.push_str(line.trim());
-            fixture.config.push('\n');
-            continue;
-        }
-        if let Some(path) = raw.strip_prefix("//@ file:") {
-            fixture.sections.push(Section::new(path.trim()));
+        if apply_directive(&mut fixture, raw) {
             continue;
         }
         if fixture.sections.is_empty() && !raw.trim().is_empty() {
@@ -231,6 +240,7 @@ fn compare_sections(
             text: &section.text,
             location,
             rust_version: fixture.rust_version.as_deref(),
+            published: fixture.published,
         })
         .collect();
     let project = Project::build(&refs);
