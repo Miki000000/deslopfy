@@ -1,5 +1,7 @@
 # deslopfy
 
+Docs for coding agents (MCP): [context7.com/miki000000/deslopfy](https://context7.com/miki000000/deslopfy)
+
 A deterministic linter for the slop and bug-prone choices that `rustc` and `clippy` do not catch: comments that narrate instead of explain, tests that cannot fail, errors that vanish, copy-pasted function bodies, warnings silenced instead of fixed, blocking calls in async code, secrets in `Debug`, SQL built by `format!`.
 
 It parses with `ra_ap_syntax` (edition 2024, pinned) and resolves names only through `use` items. There are no types, so every result is reproducible and every message says what is wrong, why it matters and how to fix it, in one line. Clippy covers what needs types; deslopfy covers what name- and structure-level checks can.

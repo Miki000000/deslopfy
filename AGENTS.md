@@ -17,7 +17,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 - `mod_module_files` is denied: `src/lint.rs` + `src/lint/paths.rs`, never `mod.rs`.
 - Every item reachable from the public API has a doc that says why, not what (`missing_docs` is deny). Use plain `pub` for module-internal items and `pub(crate)` only on methods of public types.
 - No new dependencies unless unavoidable: the set is `ra_ap_syntax` (pinned), `serde`, `serde_json`, `toml`.
-- No types: a new rule cannot depend on type information. A rule that only works with types does not go into deslopfy; add a line to the typed-alternatives part of `docs/no-type-information.mdx` (section 5) naming the clippy or dylint lint that covers that case.
+- No types: a new rule cannot depend on type information. A rule that only works with types does not go into deslopfy; add a line to the typed-alternatives part of the README's "No type information (by design)" section (subsection 5) and of `docs/no-type-information.mdx` naming the clippy or dylint lint that covers that case.
 
 ## Module map
 
@@ -43,7 +43,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `corpus/projects.toml` | the corpus: real projects pinned by commit |
 | `corpus/expected/` | findings of the corpus (`<name>.txt`, `<name>.opt-in.txt`), regenerated only by the script or the CI artifact |
 | `scripts/corpus.sh` | lints the corpus, compares with `corpus/expected/`; `--bless`, `--shard`, `--compare` |
-| `docs/` | the Docs7 site (`docs.json` + one `.mdx` per page); the README only links to it |
+| `docs/` | the Docs7 site (`docs.json` + one `.mdx` per README section); every README change goes to its page too |
 
 ## Adding or changing a rule
 
@@ -52,4 +52,4 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 3. Every message says what is wrong, why it matters and how to fix it, in one line; the table entry repeats the why and the fix as separate sentences (`RuleInfo::why`/`fix`), which custom rules must also fill (`require-why-and-fix`).
 4. Every rule needs one failing and one clean case; `check_fixtures` enforces it. Size a new rule on real code with `cargo deslopfy measure <rule>` before relying on it.
 5. Run `scripts/corpus.sh` and review its diff in the PR: a rule change lands only with its corpus diff reviewed, and every finding that disappears must be a confirmed false positive, not a lost true finding. Approve with `scripts/corpus.sh --bless` or the `corpus-expected` artifact of the PR's run; `corpus/expected/` is never edited by hand.
-6. Update the rule table and group section of `docs/rules.mdx`.
+6. Update the rule table and group section of `README.md` and `docs/rules.mdx`.
