@@ -1,0 +1,23 @@
+{
+  "$schema": "https://context7.com/schema/docs7.json",
+  "name": "deslopfy",
+  "colors": {
+    "primary": "#16A34A"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Guide",
+        "pages": ["index", "tiers", "rules", "lint-allow", "configuration", "baseline", "using-the-rules-well"]
+      },
+      {
+        "group": "Extending",
+        "pages": ["custom-rules"]
+      },
+      {
+        "group": "Design",
+        "pages": ["no-type-information", "corpus", "limits"]
+      }
+    ]
+  }
+}

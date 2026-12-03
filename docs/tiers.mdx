@@ -1,0 +1,18 @@
+---
+title: "Tiers"
+description: "core, default and opt-in: which rules run and how to switch them"
+---
+
+| Tier | Meaning |
+|---|---|
+| core | on; the set the tool recommends never turning off. Only the explicit `[rules] name = { off = "<reason>" }` turns one off (a plain `"off"` is a config error); a per-line `lint-allow` works as for any rule |
+| default | on; `[rules] name = "off"` turns it off |
+| opt-in | off; `[rules] name = "on"` turns it on |
+
+A core rule that the config turns off never goes quiet: every run prints `deslopfy: warning: core rule <name> is off (deslopfy.toml): <reason>` on stderr (`(no reason given)` for an empty reason), `--format github` adds a `::warning::` line, `--format json` lists it under `disabled_core`, and `cargo deslopfy rules` shows it as `core  off (configured)`. The exit code does not change.
+
+There is no `warn` level: a finding fails the run. Adopt in existing code with the [baseline](/baseline).
+
+A tier is earned by measurement, not argument. Every new rule ships opt-in and is run on real code: crates from the registry, small open-source applications (CLI, web, TUI, GUI, games) and code written by AI models for set tasks. Each finding is read by hand and counts as a false positive when its message is not true of that code. A rule becomes default when its findings are almost all true and core only with no false positive at all. A rule with no real finding anywhere is removed, however plausible it looks. The corpus that CI measures every rule change on is described in [Corpus](/corpus).
+
+Which default and opt-in rules are worth having depends on the project and its stack: review both lists (`cargo deslopfy rules`) and switch rules off or on to fit yours.

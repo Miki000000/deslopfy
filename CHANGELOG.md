@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `docs/`: the README as a Docs7 site (one page per section), and a link at the top of the README to the docs on Context7.
+
 ## 0.5.0
 
 ### Changed

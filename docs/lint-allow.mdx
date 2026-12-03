@@ -1,0 +1,10 @@
+---
+title: "lint-allow"
+description: "Suppress one finding on one line with a stated reason"
+---
+
+```rust
+// lint-allow(swallowed-error): the socket is already closed, so there is nobody to tell
+```
+
+It covers exactly one line: its own when trailing code; otherwise the next line of code (for comment rules, the next non-blank line). Above an attribute (`#[test]`, `#[derive]`, ..) it covers down to the item's first line, so it reaches a finding reported on the item's name. The reason needs at least three words, two of them different from each other and from the words of the rule name. An allow with an unknown rule, a thin reason, or one that suppresses nothing is itself an error (`lint-allow`) and cannot be allowed. An allow for a rule that is switched off is ignored.

@@ -1,0 +1,25 @@
+---
+title: "Using the rules well"
+description: "Fix the code, not the finding: when to allow and how to instruct agents"
+---
+
+The goal is better code, not zero findings. When a finding does not make sense where it lands, the right answer is `// lint-allow(rule): <the real reason>`, not a workaround that satisfies the linter and leaves the code worse.
+
+What not to do:
+
+- add an `enum` only to quiet `bool-literal-arg` when the name of the method or of the variable already says what the `bool` means;
+- add a `const` with a made-up name (`const TWO: usize = 2;`) only to quiet `magic-number`;
+- reword a useful comment only so that it stops matching `redundant-comment`.
+
+The opinionated rules are opt-in on purpose: `magic-number`, `comment-without-why`, `short-ident`, `step-comment`, `hedge-comment`. Turn them on one at a time, after sizing each with `cargo deslopfy measure <rule>`.
+
+A rule that is allowed more often than it is fixed does not fit the project (`measure` lists a rule's allows under its findings): switch that rule off in `deslopfy.toml` (see [Tiers](/tiers)) instead of spreading allows.
+
+An AI agent that is only told to make deslopfy pass will write code for the linter, so tell it what to do with a finding that does not fit. An instruction to copy:
+
+```text
+Fix deslopfy findings by fixing the code. If a finding does not make sense where it is reported,
+keep the code and add `// lint-allow(<rule>): <the real reason>` on that line. Never add an enum,
+a constant, a wrapper or any other abstraction only to make a finding go away, and never reword a
+comment only so that it stops matching a rule.
+```

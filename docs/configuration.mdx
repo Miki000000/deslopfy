@@ -1,0 +1,48 @@
+---
+title: "Configuration"
+description: "deslopfy.toml: rule switches, path excludes and rule options"
+---
+
+```toml
+require-why-and-fix = true  # default; a custom rule with an empty `why` or `fix` is exit 2. `false` allows it
+
+[rules]
+magic-number = "on"          # opt-in rule on
+narrative-comment = "off"    # default rule off
+test-cannot-fail = { off = "our integration tests skip on purpose when the DB is absent" }  # core rule off, at your own risk; the reason may be ""
+
+[paths]
+exclude = ["benches/**", "src/generated/**"]   # globs (`*`, `**`, `?`); one that matches nothing is exit 2
+
+[options.magic-number]
+exempt-callees = ["Constraint", "mode"]        # literal arguments of these callees need no name
+
+[options.secret-in-debug]
+extra-field-words = ["sapisid"]                # more snake_case segments that mark a secret
+
+[options.comment-without-why]
+extra-why-words = ["perché", "giacché"]        # reason words of your language (English and Portuguese are built in)
+
+[options.generic-error-message]
+extra-generic-words = ["fehler", "fallo"]      # words of your language that never say what failed (English and Portuguese are built in)
+
+[options.bool-literal-arg]
+skip-tests = false                             # default true: test code is skipped
+
+[options.sql-format]
+trusted-wrappers = ["Sql"]                     # calls whose argument `format!` is trusted SQL (`AssertSqlSafe` always is), or that escape an interpolated value
+
+[options.drop-call-result]
+channel-sends = true                           # default false: also report a dropped `send`/`try_send`
+
+[options.redundant-comment]
+skip-tests = false                             # default true: test code is skipped
+
+[options.blanket-expect]
+skip-tests = true                              # default false: also leave test code alone
+
+```
+
+Unknown rules, tables or keys are exit 2 with the fix in the message, and so is a `[rules]` value other than `"on"`, `"off"` or `{ off = "<reason>" }`. A core rule takes only the last form (`"on"` is already its state, and a plain `"off"` is refused). The internal name lists (fallible names, deferral phrases) are deliberately not configurable: a list you can edit is a list you can empty. The `extra-*` and `exempt-*` lists only add; `skip-tests` and `channel-sends` are switches. The built-in word lists of the comment rules and `generic-error-message` cover English and Portuguese, and the `extra-*` options add to them without replacing any.
+
+`require-why-and-fix` (top-level key, before any table; default `true`) makes every rule added through `run_with` carry a `why` and a `fix`: before linting, a custom rule whose `why` or `fix` is empty or blank stops the run with exit 2, naming the rule. With `false` the empty parts are allowed and left out of the output. Built-in rules always carry both.

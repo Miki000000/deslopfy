@@ -1,0 +1,41 @@
+---
+title: "deslopfy"
+description: "A deterministic Rust linter for the slop and bug-prone choices rustc and clippy miss"
+---
+
+A deterministic linter for the slop and bug-prone choices that `rustc` and `clippy` do not catch: comments that narrate instead of explain, tests that cannot fail, errors that vanish, copy-pasted function bodies, warnings silenced instead of fixed, blocking calls in async code, secrets in `Debug`, SQL built by `format!`.
+
+It parses with `ra_ap_syntax` (edition 2024, pinned) and resolves names only through `use` items. There are no types, so every result is reproducible and every message says what is wrong, why it matters and how to fix it, in one line. Clippy covers what needs types; deslopfy covers what name- and structure-level checks can.
+
+![Plausible AI-written Rust that compiles, passes clippy and its test, and still hides four bugs; deslopfy reports six findings, and the fixed version has none](https://raw.githubusercontent.com/Miki000000/deslopfy/main/assets/demo.png)
+
+Both snippets compile with clippy's default lints and pass their test; the findings are verbatim output. `assets/demo.html` is the source of the image.
+
+## Install
+
+```sh
+cargo install deslopfy
+```
+
+Or the latest commit:
+
+```sh
+cargo install --git https://github.com/Miki000000/deslopfy
+```
+
+## Use
+
+```sh
+cargo deslopfy                 # lint the workspace; same as `cargo deslopfy lint`
+cargo deslopfy --format json   # the same findings as one JSON document (`findings`, `stale_baseline`, `files`, `disabled_core`)
+cargo deslopfy --format github # the same findings as GitHub Actions `::error` annotations
+cargo deslopfy --changed-since origin/main  # only findings on lines changed since the merge base with a git revision (git 2.30+; untracked files count whole)
+cargo deslopfy measure <rule>  # findings of one rule by file and message, then its lint-allows
+cargo deslopfy rules           # every rule with tier, on/off in this config, a summary, and indented `why:`/`fix:` lines
+cargo deslopfy baseline        # record current counts in deslopfy-baseline.toml
+cargo deslopfy --version       # also `-V`
+```
+
+Output is `file:line:column: [rule] message`, then `deslopfy: N violation(s) in K of M file(s)` (K files with findings, M checked). JSON findings also carry `why` and `fix`. Exit codes: **0** clean, **1** findings (or a stale baseline), **2** usage or configuration error (unknown rule, bad `deslopfy.toml`, a dead `paths.exclude` glob, not in a cargo workspace). `measure` runs a rule even if it is off, so you can size it before turning it on. A file that does not parse (as edition 2024, or 2021 for older code) gets a warning on stderr naming its first syntax error; a `.rs` file that is not Rust source (a syntax error on its first line, or anywhere in a file that holds terminal escape codes) is skipped with a warning and yields no findings; a file that is not UTF-8 is skipped with a warning (list it in `paths.exclude`, which is applied before files are read). Files are linted on all cores. The arms of `macro_rules!` are linted too, for the rules on errors and results, SQL, secrets, `select!` and tests.
+
+Files are the `src/`, `tests/`, `benches/`, `examples/` and `build.rs` of every workspace member (`cargo metadata`), skipping `target/`. `src/` is one crate (library and binaries together, `src/bin/*` roots of their own); each file in `benches/` and `examples/` is its own crate, and all of a package's `tests/` are one crate, so a helper in `tests/common/mod.rs` is found from every test file. Files under `tests/` count as test code, and so does the file of a `#[cfg(test)] mod name;`. Limits: `#[path]` and manifest target paths outside those directories are not followed.
