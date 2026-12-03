@@ -1,7 +1,8 @@
-//! Functions copied and renamed: two bodies that are the same code once their locals and
-//! parameters are renamed. A fix made in one copy is missed in the other.
+//! Code copied and renamed: two function bodies that are the same code once their locals and
+//! parameters are renamed, or one const declared twice with the same value. A fix made in one
+//! copy is missed in the other.
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasName as _, HasVisibility as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
@@ -9,6 +10,7 @@ use super::attrs;
 use super::project::{CrateFacts, FileFacts};
 
 const RULE: &str = "duplicate-fn-body";
+const CONST_RULE: &str = "duplicate-const";
 /// Bodies shorter than this many tokens repeat by accident (getters, forwarding calls).
 const MIN_TOKENS: usize = 40;
 const GENERATED_HEADER_LINES: usize = 5;
@@ -70,10 +72,9 @@ fn fingerprint(function: &ast::Fn) -> Option<String> {
     Some(shown.join(" "))
 }
 
-fn cfg_of(function: &ast::Fn) -> String {
-    function
-        .syntax()
-        .ancestors()
+/// The `#[cfg(..)]` of the item and of the items around it.
+fn cfg_of(item: &SyntaxNode) -> String {
+    item.ancestors()
         .flat_map(|node| attrs::attrs_of(&node).collect::<Vec<_>>())
         .map(|attr| attrs::tokens_of(&attr))
         .filter(|tokens| tokens.iter().any(|tok| tok == "cfg"))
@@ -84,7 +85,7 @@ fn cfg_of(function: &ast::Fn) -> String {
 
 /// A committed output of a generator says so in its first lines; its copies are not the
 /// author's to merge.
-fn is_generated(root: &SyntaxNode) -> bool {
+pub fn is_generated(root: &SyntaxNode) -> bool {
     let mut header = String::new();
     for token in root
         .descendants_with_tokens()
@@ -115,7 +116,7 @@ fn line_of(text: &str, offset: usize) -> usize {
         .map_or(1, |before| before.matches('\n').count() + 1)
 }
 
-/// Adds every function of the file to the crate's table of bodies.
+/// Adds every function and every const of a module in the file to the crate's tables.
 pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode) {
     if is_generated(root) {
         return;
@@ -130,18 +131,97 @@ pub fn record(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode)
             line: line_of(text, offset),
             name: name.text().to_owned(),
             in_trait_impl: in_trait_impl(&function),
-            cfg: cfg_of(&function),
+            cfg: cfg_of(function.syntax()),
+        });
+    }
+    record_consts(facts, path, text, root);
+}
+
+/// `NAME: Type = value` of a const of a module, without spacing or comments so two copies match
+/// however they are formatted; `None` in an `impl`, a trait, a block or test code, where a const
+/// is local to its owner by design.
+fn const_key(item: &ast::Const) -> Option<String> {
+    let name = item.name()?;
+    let local = item.syntax().ancestors().skip(1).any(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::BLOCK_EXPR
+        )
+    });
+    if local || attrs::in_test(item.syntax()) {
+        return None;
+    }
+    let ty = attrs::tokens(item.ty()?.syntax()).join(" ");
+    let value = attrs::tokens(item.body()?.syntax()).join(" ");
+    Some(format!("{}: {ty} = {value}", name.text()))
+}
+
+/// Adds every const of a module in the file to the crate's table of consts.
+fn record_consts(facts: &mut CrateFacts, path: &str, text: &str, root: &SyntaxNode) {
+    for item in root.descendants().filter_map(ast::Const::cast) {
+        let (Some(key), Some(name)) = (const_key(&item), item.name()) else {
+            continue;
+        };
+        let offset: usize = name.syntax().text_range().start().into();
+        facts.const_sites.entry(key).or_default().push(Site {
+            path: path.to_owned(),
+            line: line_of(text, offset),
+            name: name.text().to_owned(),
+            in_trait_impl: false,
+            cfg: cfg_of(item.syntax()),
         });
     }
 }
 
+/// Reports each const declared again, with the same name, type and value, after its first
+/// declaration in the crate under the same `cfg`. A `pub` const of a published library is API,
+/// where two modules may name one value on purpose (`bar::FULL`, `block::FULL`).
+fn duplicate_consts(cx: &mut Findings<'_>, root: &SyntaxNode, path: &str, facts: &CrateFacts) {
+    for item in root.descendants().filter_map(ast::Const::cast) {
+        let (Some(key), Some(name)) = (const_key(&item), item.name()) else {
+            continue;
+        };
+        let api = facts.published
+            && item
+                .visibility()
+                .is_some_and(|vis| vis.syntax().text() == "pub");
+        let Some(sites) = facts.const_sites.get(&key).filter(|_| !api) else {
+            continue;
+        };
+        let offset: usize = name.syntax().text_range().start().into();
+        let here = cx.line_of(offset);
+        let Some(this) = sites
+            .iter()
+            .find(|site| site.path == path && site.line == here)
+        else {
+            continue;
+        };
+        let Some(first) = sites.iter().filter(|site| site.cfg == this.cfg).min() else {
+            continue;
+        };
+        if !std::ptr::eq(first, this) {
+            cx.at(
+                offset,
+                CONST_RULE,
+                format!(
+                    "`{}` is declared with the same type and value at {}:{}, so a change to one copy misses the other; keep one and import it",
+                    name.text(),
+                    first.path,
+                    first.line
+                ),
+            );
+        }
+    }
+}
+
 pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, path: &str, file: &FileFacts<'_>) {
-    let Some(facts) = file
-        .facts
-        .filter(|_| !cx.is_test_file() && !is_generated(root))
-    else {
+    if cx.is_test_file() || is_generated(root) {
+        return;
+    }
+    let Some(facts) = file.facts else {
         return;
     };
+    duplicate_consts(cx, root, path, facts);
     for function in root.descendants().filter_map(ast::Fn::cast) {
         let Some(key) = fingerprint(&function) else {
             continue;

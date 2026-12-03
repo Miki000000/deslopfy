@@ -118,8 +118,10 @@ impl<'a> SourceFile<'a> {
             tree,
             facts: FileFacts {
                 facts: self.facts.facts,
+                workspace: self.facts.workspace,
                 origin: self.facts.origin.clone(),
                 is_test_file: self.facts.is_test_file,
+                gates: self.facts.gates.clone(),
             },
             options: self.options,
             rust_version: self.rust_version,

@@ -14,7 +14,7 @@ fn helper() {}
 #[allow(dead_code)] //~ silenced-dead-code: used only by tests
 fn tested() {}
 
-#[expect(dead_code, reason = "kept for the next feature")]
+#[expect(dead_code, reason = "kept for the next feature")] //~ silenced-dead-code: dead item
 struct Spare;
 
 #[allow(dead_code)] //~ silenced-dead-code: dead item
@@ -255,6 +255,25 @@ fn commented() {}
 #[allow(dead_code)] // platform dependent
 fn trailing() {}
 
+#[allow(dead_code)] // the next slice is its only caller, so nothing reads it yet //~ silenced-dead-code: dead item
+fn deferred_beside() {}
+
+#[allow(dead_code)] // read by the spell compiler (stage 2) //~ silenced-dead-code: dead item
+fn staged() {}
+
+#[expect(dead_code, reason = "wired up in the next commit")] //~ silenced-dead-code: dead item
+fn deferred_reason() {}
+
+#[allow(dead_code)] // kept because the plugin table indexes it by position
+fn indexed() {}
+
+#[allow(dead_code, reason = "only macOS has launchd")]
+fn launchd_socket() {}
+
+// The paths below will also be emitted by the macros, so they have to match the facade.
+#[allow(dead_code)]
+fn facade_paths() {}
+
 #[cfg(feature = "extra")]
 mod gated {
     #[allow(dead_code)]
@@ -447,3 +466,45 @@ fn caller() {
 const _: () = ();
 
 fn used_underscore() {}
+
+//@ file: src/service.rs
+pub(crate) enum RestartError {
+    #[allow(dead_code)]
+    Spawn { command: String },
+}
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+pub(crate) enum CompletedIo {
+    #[allow(dead_code)] // chunk size only used in test code
+    Chunk(usize),
+    #[allow(dead_code)] //~ silenced-dead-code: if the fields of `Whole` are read
+    Whole(usize),
+}
+
+fn completed(size: usize) -> [CompletedIo; 2] {
+    [CompletedIo::Chunk(size), CompletedIo::Whole(size)]
+}
+
+//@ file: src/service/macos.rs
+fn restart(command: String) -> super::RestartError {
+    super::RestartError::Spawn { command }
+}
+
+pub(crate) enum Shell {
+    Zsh,
+    #[allow(dead_code)] //~ silenced-dead-code: variant `Xonsh` is never constructed
+    Xonsh,
+}
+
+fn detect(shell: Shell) -> bool {
+    match shell {
+        Shell::Zsh => true,
+        Shell::Xonsh => false,
+    }
+}
+
+fn zsh() -> bool {
+    detect(Shell::Zsh)
+}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `silenced-dead-code` judges every stated reason alike: the comment above the attribute, a comment after it on its line and `reason = ".."` pass through the same verdict, so a trailing comment or a `reason` no longer silences the rule by being there. A reason excuses dead code only when it gives a reason (or says the item is `used for` something, or `only` used somewhere, such as on one `platform`) and does not defer; `yet`, `until`, `pending`, `next` and `ainda` now defer, next to `later`, `for now` and `todo`.
+- `silenced-dead-code` sees uses across files: a name the crate mentions only under a `cfg` the item is not under (a `cfg` attribute, or a file declared by `#[cfg(..)] mod x;`) counts as a use in some builds, and a built variant with fields gets the unsure message instead of "suppresses nothing". For an item of an `impl` or a trait only mentions written after its type count (`Type::name`, `Type::<T>::name`, `<Type>::name`, `Self::name`, a `use` alias), since `.name()` may be another type's method. The unsure message also offers `#[cfg_attr(not(feature = ".."), allow(dead_code))]` for a use that exists only with a feature.
+- A field named after a `.` inside a macro call (`format!("{}", x.name)`) counts as read.
+
+### Added
+- `write-only-field` (default): a `pub` field of a library with `publish = false` that no crate of the workspace reads; rustc takes every `pub` field for API and never says it is unread.
+- `duplicate-const` (default): a const of a module declared again in the same crate with the same name, type and value.
+- The fixture harness takes `//@ publish: false`.
+
 ## 0.4.0
 
 ### Changed (breaking)

@@ -1,18 +1,45 @@
 //! Dead code the compiler would report, silenced instead of removed: an `allow`/`expect` of
 //! `dead_code` or an `unused_*` lint, a `cfg_attr` that does the same in one build, and an item
-//! named with a leading `_` so rustc stops looking at it.
+//! named with a leading `_` so rustc stops looking at it. Also the dead code rustc cannot see: a
+//! `pub` field of a workspace library that no crate of the workspace reads.
 
-use ra_ap_syntax::ast::{self, AstNode as _, HasName as _};
+use ra_ap_syntax::ast::{self, AstNode as _, HasName as _, HasVisibility as _};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Findings;
 use super::attrs;
 use super::comments;
+use super::dupes;
 use super::hygiene;
-use super::project::{CrateFacts, FileFacts};
+use super::project::{CrateFacts, FileFacts, enclosing_type};
 
 const RULE: &str = "silenced-dead-code";
+const WRITE_ONLY_RULE: &str = "write-only-field";
 const DEAD_CODE: &str = "dead_code";
+/// Derives whose code never reads a field for the program; another derive (`Serialize`,
+/// `Reflect`) may be what reads it.
+const INERT_DERIVES: [&str; 9] = [
+    "Debug",
+    "Clone",
+    "Copy",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Hash",
+    "Default",
+];
+/// Attributes of a struct that change nothing about who reads its fields.
+const INERT_ATTRS: [&str; 8] = [
+    "doc",
+    "allow",
+    "expect",
+    "warn",
+    "deny",
+    "forbid",
+    "must_use",
+    "non_exhaustive",
+];
 /// Items whose name rustc does not check for use when it starts with `_`.
 const ITEM_KINDS: [SyntaxKind; 6] = [
     SyntaxKind::FN,
@@ -60,6 +87,67 @@ pub fn check(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>) {
     {
         underscored_item(cx, &item, file);
     }
+    write_only_fields(cx, root, file);
+}
+
+/// `pub` fields of a library that is not published, which no crate of the workspace reads:
+/// rustc stops at the crate boundary and takes every `pub` field for API.
+fn write_only_fields(cx: &mut Findings<'_>, root: &SyntaxNode, file: &FileFacts<'_>) {
+    let unpublished_lib = file
+        .facts
+        .is_some_and(|facts| facts.has_lib && !facts.published);
+    if !unpublished_lib || cx.is_test_file() || dupes::is_generated(root) {
+        return;
+    }
+    for item in root.descendants().filter_map(ast::Struct::cast) {
+        if cx.in_test(item.syntax()) || !fields_left_to_code(&item) {
+            continue;
+        }
+        let Some(ast::FieldList::RecordFieldList(fields)) = item.field_list() else {
+            continue;
+        };
+        for field in fields.fields() {
+            let Some(name) = field.name() else { continue };
+            let public = field
+                .visibility()
+                .is_some_and(|vis| vis.syntax().text() == "pub");
+            let only_docs =
+                attrs::attrs_of(field.syntax()).all(|attr| attrs::path_of(&attr) == ["doc"]);
+            let text = name.text();
+            if public
+                && only_docs
+                && !text.starts_with('_')
+                && !file.workspace.field_reads.contains(text)
+            {
+                cx.at(
+                    name.syntax().text_range().start().into(),
+                    WRITE_ONLY_RULE,
+                    format!(
+                        "`pub` field `{text}` is never read anywhere in the workspace, so what is stored in it changes nothing; read it where it matters or delete it"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// A struct whose attributes leave its fields to Rust code: no derive or attribute macro that may
+/// read them, no fixed layout, and no allow of `dead_code`, which `silenced-dead-code` judges.
+fn fields_left_to_code(item: &ast::Struct) -> bool {
+    attrs::attrs_of(item.syntax()).all(|attr| {
+        let tokens = attrs::tokens_of(&attr);
+        match attrs::path_of(&attr).as_slice() {
+            [name] if name == "derive" => tokens
+                .iter()
+                .filter(|tok| tok.starts_with(char::is_alphabetic))
+                .skip(1)
+                .all(|tok| INERT_DERIVES.contains(&tok.as_str())),
+            [name] => {
+                INERT_ATTRS.contains(&name.as_str()) && !tokens.iter().any(|tok| tok == DEAD_CODE)
+            }
+            _ => false,
+        }
+    })
 }
 
 fn name_of(node: &SyntaxNode) -> Option<String> {
@@ -169,13 +257,13 @@ fn silenced_by_attr(cx: &mut Findings<'_>, attr: &ast::Attr, file: &FileFacts<'_
         _ => return,
     };
     let Some(lint) = watched(&lints) else { return };
-    if stated_or_conditional(attr, &tokens, &target, name.as_deref()) {
+    if conditional(attr, &target, name.as_deref(), file) {
         return;
     }
     let Some((verdict, msg)) = verdict_of(condition, &target, name.as_deref(), lint, file) else {
         return;
     };
-    if excused_above(attr, &verdict) {
+    if excused(&stated_reason(attr, &tokens), &verdict) {
         return;
     }
     cx.at(attr.syntax().text_range().start().into(), RULE, msg);
@@ -212,18 +300,29 @@ fn is_placeholder(target: &SyntaxNode, name: Option<&str>) -> bool {
     name == Some("_") || (target.kind() == SyntaxKind::CONST && name.is_none())
 }
 
-/// An allow with a stated reason, or on or about code that exists only in some builds: what it
-/// silences cannot be told from here.
-fn stated_or_conditional(
+/// An allow on or about code that exists only in some builds: what it silences cannot be told
+/// from here. A name the crate mentions only under gates the item's own file is not under counts
+/// too, wherever those mentions are; an item of an `impl` or a trait counts only mentions written
+/// after its type (`Type::name`), since `.name()` may be another type's method.
+fn conditional(
     attr: &ast::Attr,
-    tokens: &[String],
     target: &SyntaxNode,
     name: Option<&str>,
+    file: &FileFacts<'_>,
 ) -> bool {
-    tokens.iter().any(|tok| tok == "reason")
-        || hygiene::attr_trailing_note(attr)
-        || under_other_cfg(target, Some(attr))
-        || name.is_some_and(|known| used_under_cfg(target, known))
+    let gated_only = |known: &str| {
+        let key = enclosing_type(target)
+            .map_or_else(|| known.to_owned(), |owner| format!("{owner}::{known}"));
+        file.facts
+            .and_then(|facts| facts.mention_gates.get(&key))
+            .is_some_and(|gates| {
+                gates
+                    .iter()
+                    .all(|gate| !gate.is_empty() && !file.gates.contains(gate))
+            })
+    };
+    under_other_cfg(target, Some(attr))
+        || name.is_some_and(|known| used_under_cfg(target, known) || gated_only(known))
 }
 
 /// What is true of the silenced thing, which decides what a comment above the attribute can excuse.
@@ -244,11 +343,24 @@ impl Verdict {
     }
 }
 
-const DEFERRAL_WORDS: [&str; 5] = ["later", "eventually", "someday", "soon", "todo"];
+const DEFERRAL_WORDS: [&str; 10] = [
+    "later",
+    "eventually",
+    "someday",
+    "soon",
+    "todo",
+    "yet",
+    "until",
+    "pending",
+    "next",
+    "ainda",
+];
 const DEFERRAL_PHRASES: [&str; 2] = ["for now", "por enquanto"];
 const PURPOSE_PHRASES: [&str; 5] = ["used to", "used for", "used by", "kept for", "needed for"];
-/// Words that say why dead code is kept, beyond the reason words of comments in general.
-const KEEP_WORDS: [&str; 2] = ["workaround", "necessary"];
+/// Words that say why dead code is kept, beyond the reason words of comments in general: a
+/// platform, or "only" before where it is used (`only used on Linux`), says the use exists in
+/// some builds, which the rule already accepts in a `cfg_attr`.
+const KEEP_WORDS: [&str; 5] = ["workaround", "necessary", "platform", "platforms", "only"];
 const TEST_WORDS: [&str; 3] = ["test", "tests", "testing"];
 
 /// The `//` comment lines directly above the attribute, joined.
@@ -274,9 +386,39 @@ fn comment_above(attr: &ast::Attr) -> String {
     lines.join(" ")
 }
 
-/// Whether the comment above the attribute is a reason that fits what is true of the thing.
-fn excused_above(attr: &ast::Attr, verdict: &Verdict) -> bool {
-    let text = comment_above(attr);
+/// Every reason written for the allow, wherever it sits: the comment above, a comment after it on
+/// its line and its `reason = ".."` are judged alike, so moving a reason cannot excuse more.
+fn stated_reason(attr: &ast::Attr, tokens: &[String]) -> String {
+    let trailing = hygiene::attr_trailing_comment(attr).map(|comment| {
+        comment
+            .text()
+            .trim_start_matches(['/', '!', '*'])
+            .to_owned()
+    });
+    let reason = tokens
+        .iter()
+        .position(|tok| tok == "reason")
+        .filter(|&at| tokens.get(at + 1).is_some_and(|eq| eq == "="))
+        .and_then(|at| tokens.get(at + 2))
+        .map(|literal| {
+            literal
+                .trim_start_matches('r')
+                .trim_matches('#')
+                .trim_matches('"')
+        });
+    [
+        Some(comment_above(attr)),
+        trailing,
+        reason.map(str::to_owned),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Whether the stated reason fits what is true of the thing.
+fn excused(text: &str, verdict: &Verdict) -> bool {
     let words = comments::words(&text.to_lowercase());
     let spaced = words.join(" ");
     match verdict {
@@ -289,7 +431,7 @@ fn excused_above(attr: &ast::Attr, verdict: &Verdict) -> bool {
                 || DEFERRAL_PHRASES
                     .iter()
                     .any(|phrase| spaced.contains(phrase));
-            let states = comments::states_why(&text, &[])
+            let states = comments::states_why(text, &[])
                 || PURPOSE_PHRASES.iter().any(|phrase| spaced.contains(phrase))
                 || words.iter().any(|word| KEEP_WORDS.contains(&word.as_str()));
             states && !defers
@@ -297,29 +439,34 @@ fn excused_above(attr: &ast::Attr, verdict: &Verdict) -> bool {
     }
 }
 
-/// Whether the item, or an enclosing one, is built only in some configurations. `cfg(test)` is
-/// left out: the rule already tells apart what only tests use.
+/// `cfg(..)`, or `cfg_attr(.., allow(..))`: the item is built, or its lint allowed, only in some
+/// configurations. `cfg(test)` is left out: the rule already tells apart what only tests use.
+pub fn is_build_cfg(attr: &ast::Attr) -> bool {
+    let tokens = attrs::tokens_of(attr);
+    let head = tokens
+        .iter()
+        .find(|tok| !matches!(tok.as_str(), "#" | "!" | "["));
+    let conditional = head.is_some_and(|head| {
+        head == "cfg"
+            || (head == "cfg_attr"
+                && tokens
+                    .iter()
+                    .any(|tok| matches!(tok.as_str(), "allow" | "expect")))
+    });
+    conditional && !tokens.iter().any(|tok| tok == "test")
+}
+
+/// Whether the item, or an enclosing one, is built only in some configurations, by an attribute
+/// other than `own`.
 fn under_other_cfg(node: &SyntaxNode, own: Option<&ast::Attr>) -> bool {
     node.ancestors().any(|ancestor| {
         attrs::attrs_of(&ancestor).any(|attr| {
-            let tokens = attrs::tokens_of(&attr);
-            own.is_none_or(|skip| skip.syntax() != attr.syntax())
-                && tokens
-                    .iter()
-                    .find(|tok| !matches!(tok.as_str(), "#" | "!" | "["))
-                    .is_some_and(|head| {
-                        head == "cfg"
-                            || (head == "cfg_attr"
-                                && tokens
-                                    .iter()
-                                    .any(|tok| matches!(tok.as_str(), "allow" | "expect")))
-                    })
-                && !tokens.iter().any(|tok| tok == "test")
+            own.is_none_or(|skip| skip.syntax() != attr.syntax()) && is_build_cfg(&attr)
         })
     })
 }
 
-/// A mention of `name` in this file that sits under a `cfg`: other files' are not seen.
+/// A mention of `name` in this file that sits under a `cfg`.
 fn used_under_cfg(target: &SyntaxNode, name: &str) -> bool {
     let Some(root) = target.ancestors().last() else {
         return false;
@@ -428,12 +575,22 @@ fn member_message(
     lint: &str,
     facts: Option<&CrateFacts>,
 ) -> Option<(Verdict, String)> {
-    if target.kind() == SyntaxKind::VARIANT
-        && !facts.is_some_and(|known_facts| variant_built(target, known, known_facts))
-    {
-        return Some(Verdict::Dead.say(format!(
-            "variant `{known}` is never constructed and the allow hides that; construct it or delete it"
-        )));
+    if target.kind() == SyntaxKind::VARIANT {
+        if !facts.is_some_and(|known_facts| variant_built(target, known, known_facts)) {
+            return Some(Verdict::Dead.say(format!(
+                "variant `{known}` is never constructed and the allow hides that; construct it or delete it"
+            )));
+        }
+        let has_fields = ast::Variant::cast(target.clone())
+            .and_then(|variant| variant.field_list())
+            .is_some();
+        if has_fields {
+            // Unsure because a field read through a pattern binding is no read the facts see.
+            return Some(Verdict::Unsure.say(format!(
+                "remove the `#[allow({lint})]`: if the fields of `{known}` are read it suppresses nothing, and if one is not rustc will say so; then read it or delete it{}",
+                feature_only_fix(lint)
+            )));
+        }
     }
     (target.kind() == SyntaxKind::RECORD_FIELD).then(|| field_message(known, lint, facts))
 }
@@ -488,7 +645,8 @@ fn classify_used(
     if named_in_production && (is_method || shares_name) {
         // Without types the use found by name may belong to std's `push` or to a same-named twin, so say neither.
         return Verdict::Unsure.say(format!(
-            "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+            "remove the `#[allow({lint})]`: if `{known}` is used it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up{}",
+            feature_only_fix(lint)
         ));
     }
     if named_in_production {
@@ -511,12 +669,21 @@ fn classify_used(
     ))
 }
 
+/// The fix when the use exists only with a feature, which an unsure verdict cannot rule out:
+/// removing the allow there brings the warning back in the builds without it.
+fn feature_only_fix(lint: &str) -> String {
+    format!(
+        "; if it is used only with a feature, write `#[cfg_attr(not(feature = \"..\"), allow({lint}))]` instead"
+    )
+}
+
 /// For a field, what counts as use is a read: a struct literal that fills it and an assignment
 /// to it do not make rustc stop saying it is never read.
 fn field_message(name: &str, lint: &str, facts: Option<&CrateFacts>) -> (Verdict, String) {
     if facts.is_some_and(|known| known.field_reads.contains(name)) {
         return Verdict::Unsure.say(format!(
-            "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up"
+            "remove the `#[allow({lint})]`: if field `{name}` is read it suppresses nothing, and if it is dead rustc will say so; then delete it or wire it up{}",
+            feature_only_fix(lint)
         ));
     }
     Verdict::Dead.say(format!(

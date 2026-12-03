@@ -6,6 +6,21 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    /// What `git commit` exports to its hooks to locate the repository: inherited by a test's
+    /// git or by `--changed-since`, it would point them at the repository being committed.
+    const GIT_REPO_VARS: [&str; 4] = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ];
+
+    fn without_git_repo(command: &mut Command) -> &mut Command {
+        GIT_REPO_VARS
+            .iter()
+            .fold(command, |command, var| command.env_remove(var))
+    }
+
     /// A cargo package in a temp directory only this test uses, removed on drop.
     struct Project {
         dir: PathBuf,
@@ -37,7 +52,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) {
-            let status = Command::new("git")
+            let status = without_git_repo(&mut Command::new("git"))
                 .args([
                     "-c",
                     "user.name=t",
@@ -54,7 +69,7 @@ mod tests {
         }
 
         fn run(&self, args: &[&str]) -> Output {
-            Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy"))
+            without_git_repo(&mut Command::new(env!("CARGO_BIN_EXE_cargo-deslopfy")))
                 .args(args)
                 .current_dir(&self.dir)
                 .output()

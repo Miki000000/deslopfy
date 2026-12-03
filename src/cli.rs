@@ -317,15 +317,7 @@ fn diagnostics(
     rules: &Rules<'_>,
     checks: &[Box<dyn Check>],
 ) -> Result<Linted, Error> {
-    let refs: Vec<SourceRef<'_>> = files
-        .iter()
-        .map(|file| SourceRef {
-            path: &file.path,
-            text: &file.text,
-            location: &file.location,
-            rust_version: file.rust_version.as_deref(),
-        })
-        .collect();
+    let refs: Vec<SourceRef<'_>> = files.iter().map(File::source).collect();
     let project = Project::build(&refs);
     let lint_one = |source: &SourceRef<'_>| {
         let file = SourceFile::new(source, &project, &config.options);
