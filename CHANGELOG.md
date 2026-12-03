@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Changed
 - `silenced-dead-code` judges every stated reason alike: the comment above the attribute, a comment after it on its line and `reason = ".."` pass through the same verdict, so a trailing comment or a `reason` no longer silences the rule by being there. A reason excuses dead code only when it gives a reason (or says the item is `used for` something, or `only` used somewhere, such as on one `platform`) and does not defer; `yet`, `until`, `pending`, `next` and `ainda` now defer, next to `later`, `for now` and `todo`.
