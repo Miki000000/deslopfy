@@ -1,0 +1,11 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "excludeFolders": ["docs", "corpus"],
+  "rules": [
+    "List every rule with its tier (core, default, opt-in), why it matters and how to fix it with `cargo deslopfy rules`; those names are what `deslopfy.toml` and `lint-allow` take.",
+    "Suppress one finding only with `// lint-allow(rule): reason` on the line it is reported on; the reason needs at least three words, and an allow that suppresses nothing is itself an error.",
+    "Fix a finding by changing the code; do not add an enum, const or wrapper only to make a finding go away.",
+    "deslopfy reads only syntax and has no type information; run clippy alongside it for type-aware checks.",
+    "Test a custom rule with `deslopfy::testing::check_fixtures(&dir, &[Box::new(MyCheck)])`; it returns the problems as a `Vec<String>` that must be empty."
+  ]
+}

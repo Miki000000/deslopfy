@@ -16,6 +16,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 - Name numbers with a `const`; pass enums, not bare `true`/`false`.
 - `mod_module_files` is denied: `src/lint.rs` + `src/lint/paths.rs`, never `mod.rs`.
 - Every item reachable from the public API has a doc that says why, not what (`missing_docs` is deny). Use plain `pub` for module-internal items and `pub(crate)` only on methods of public types.
+- A change to the extension API (`Check`, `SourceFile`, `Findings`, `Finding`, `CrateFacts`, `Options`, `RuleInfo`, `cli::run_with`, `flow`, `testing`) updates the signature block in the README's "Your own rules" and in `docs/custom-rules.mdx`: Context7 serves that block to agents, and without it they guess signatures.
 - No new dependencies unless unavoidable: the set is `ra_ap_syntax` (pinned), `serde`, `serde_json`, `toml`.
 - No types: a new rule cannot depend on type information. A rule that only works with types does not go into deslopfy; add a line to the typed-alternatives part of the README's "No type information (by design)" section (subsection 5) and of `docs/no-type-information.mdx` naming the clippy or dylint lint that covers that case.
 
@@ -44,6 +45,7 @@ The repo lints itself with every rule on, opt-in ones included (`deslopfy.toml`)
 | `corpus/expected/` | findings of the corpus (`<name>.txt`, `<name>.opt-in.txt`), regenerated only by the script or the CI artifact |
 | `scripts/corpus.sh` | lints the corpus, compares with `corpus/expected/`; `--bless`, `--shard`, `--compare` |
 | `docs/` | the Docs7 site (`docs.json` + one `.mdx` per README section); every README change goes to its page too |
+| `context7.json` | how Context7 indexes the repo for agents: `docs/` and `corpus/` left out, and the rules it hands agents |
 
 ## Adding or changing a rule
 

@@ -4,6 +4,11 @@
 
 ### Added
 - `docs/`: the README as a Docs7 site (one page per section), and a link at the top of the README to the docs on Context7.
+- `context7.json`: Context7 indexes the README without the duplicate `docs/` pages or `corpus/`, and gives agents the key rules of use.
+
+### Changed
+- README and `docs/custom-rules.mdx`: the exact signatures of the extension API and a fixture test, so Context7 stops inventing them (it showed `check_fixtures` without `dir` and `in_test` without a node).
+- The demo image shows the current default output: a dropped channel `send` is no longer reported unless `channel-sends = true`, and the summary reads `in K of M file(s)`.
 
 ## 0.5.0
 

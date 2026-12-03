@@ -7,7 +7,7 @@ A deterministic linter for the slop and bug-prone choices that `rustc` and `clip
 
 It parses with `ra_ap_syntax` (edition 2024, pinned) and resolves names only through `use` items. There are no types, so every result is reproducible and every message says what is wrong, why it matters and how to fix it, in one line. Clippy covers what needs types; deslopfy covers what name- and structure-level checks can.
 
-![Plausible AI-written Rust that compiles, passes clippy and its test, and still hides four bugs; deslopfy reports six findings, and the fixed version has none](https://raw.githubusercontent.com/Miki000000/deslopfy/main/assets/demo.png)
+![Plausible AI-written Rust that compiles, passes clippy and its test, and still hides four bugs; deslopfy reports five findings, and the fixed version has none](https://raw.githubusercontent.com/Miki000000/deslopfy/main/assets/demo.png)
 
 Both snippets compile with clippy's default lints and pass their test; the findings are verbatim output. `assets/demo.html` is the source of the image.
 
