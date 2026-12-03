@@ -43,7 +43,7 @@ impl fmt::Display for Error {
             Self::Setup(message) | Self::Metadata(message) => out.write_str(message),
             Self::Config(source) => write!(
                 out,
-                "deslopfy.toml: {source}\nfix the key above; `cargo deslopfy rules` lists rule names and https://github.com/Miki000000/deslopfy/blob/main/docs/configuration.mdx lists the options"
+                "deslopfy.toml: {source}\nfix the key above; `cargo deslopfy rules` lists rule names and the README lists the options"
             ),
             Self::Baseline(source) => write!(
                 out,
