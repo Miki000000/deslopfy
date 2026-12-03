@@ -30,6 +30,61 @@ impl Check for NoPrintln {
 fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPrintln)]) }
 ```
 
+The extension API, with its exact signatures (`Check` methods with a body are optional and show their default):
+
+```rust
+pub trait Check: Sync {
+    fn rules(&self) -> &'static [RuleInfo];
+    fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>);
+    fn macro_arms(&self) -> MacroArms { MacroArms::Skip } // or MacroArms::Read
+    fn exempts(&self, file: &SourceFile<'_>, finding: &Finding) -> bool { false }
+}
+impl<'a> SourceFile<'a> {
+    pub fn path(&self) -> &'a str; // relative to the workspace root, `/`-separated, e.g. "src/lib.rs"
+    pub fn text(&self) -> &'a str;
+    pub fn tree(&self) -> &SyntaxNode;
+    pub fn uses(&self) -> &Uses;
+    pub fn crate_facts(&self) -> Option<&CrateFacts>;
+    pub fn rust_version(&self) -> Option<&str>;
+    pub fn options(&self) -> &Options;
+    pub fn is_macro_arm(&self) -> bool;
+}
+impl Findings<'_> {
+    // `at`: a `&SyntaxNode`, `&SyntaxToken`, `TextSize` or `usize` offset
+    pub fn report(&mut self, at: impl Into<Offset>, rule: &'static str, msg: impl Into<String>);
+    pub fn in_test(&self, node: &SyntaxNode) -> bool;
+}
+impl Finding {
+    pub fn rule(&self) -> &'static str;
+    pub fn token(&self, file: &SourceFile<'_>) -> Option<SyntaxToken>;
+}
+impl CrateFacts {
+    pub fn function_returns_result(&self, name: &str, arity: usize) -> Option<bool>;
+    pub fn method_returns_result(&self, name: &str, arity: usize) -> Option<bool>;
+    pub fn functions_named(&self, name: &str) -> usize;
+    pub fn diverges(&self, name: &str) -> bool;
+    pub fn reads_clock(&self, name: &str) -> bool;
+    pub fn calls_failing_helper(&self, qualifier: Option<&str>, name: &str) -> bool;
+    pub fn defines_type(&self, name: &str) -> bool;
+    pub fn defines_module(&self, name: &str) -> bool;
+    pub fn owns(&self, path: &ast::Path, uses: &Uses, anchor: Option<&SyntaxNode>) -> Option<bool>;
+}
+impl Options {
+    pub fn custom(&self, rule: &str) -> Option<&toml::Table>;
+}
+impl RuleInfo {
+    pub const fn new(name: &'static str, tier: Tier, summary: &'static str, why: &'static str, fix: &'static str) -> Self;
+    pub const fn on_comment(self) -> Self;
+    pub const fn with_options(self, options: &'static [(&'static str, OptionKind)]) -> Self;
+}
+// free functions
+deslopfy::cli::run_with(extra: Vec<Box<dyn Check>>) -> ExitCode;
+deslopfy::flow::declared_type(name: &str, at: &SyntaxNode) -> Option<ast::Type>;
+deslopfy::testing::check_fixtures(dir: &Path, checks: &[Box<dyn Check>]) -> Vec<String>;
+deslopfy::testing::check_fixtures_with(dir: &Path, checks: &[Box<dyn Check>], explanations: Explanations) -> Vec<String>;
+deslopfy::testing::check_fixtures_with_builtin(dir: &Path, checks: Vec<Box<dyn Check>>, explanations: Explanations) -> Vec<String>;
+```
+
 `SourceFile` exposes `path()`, `text()`, `tree()`, `uses()` (name resolution), `crate_facts()` and `options()`; `Findings::in_test` and the `attrs`/`flow` helpers cover test detection and dataflow.
 
 - **Macro arms**: return `MacroArms::Read` from `Check::macro_arms` and `check` also runs on each `macro_rules!` arm rebuilt as a function body (`SourceFile::is_macro_arm()` tells which), with findings mapped into the macro; the built-in rules on errors, results, SQL, secrets, `select!` and tests use the same hook.
@@ -39,5 +94,14 @@ fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPr
 - **Exemptions**: override `Check::exempts(&self, file, finding)` to say a finding of another rule is expected in your project (`finding.rule()`, `finding.token(file)` to look at the code); it is asked before `lint-allow` and never about core rules. `flow::declared_type(name, at)` gives the type a parameter or typed `let` was declared with, and `testing::check_fixtures_with_builtin` tests it next to the built-in rules. See `examples/exempt_rule.rs`.
 
 A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ rust-version: <x.y>`, `//@ publish: false` (the package is not published; without it, it is, as cargo's default), `//@ file: src/x.rs` (code before the first one is `src/lib.rs`) and `//~ rule` at the end of a line (`//~ rule: some words` also requires the message to contain `some words`); every rule needs a failing and a clean case. A `//@ name:` that is not one of these is an error. A failure reads `fixture.rs:4 (src/lib.rs:2): ..`: the line in the fixture, then the line in its `//@ file:` section. See `examples/custom_rule.rs`.
+
+```rust
+#[test]
+fn println_in_lib_fixtures() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let problems = deslopfy::testing::check_fixtures(&dir, &[Box::new(NoPrintln)]);
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+```
 
 **The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
