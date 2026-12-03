@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The documentation moved from the README to `docs/`, a Docs7 site (one page per topic); the README keeps install, usage and links.
+
 ## 0.5.0
 
 ### Changed

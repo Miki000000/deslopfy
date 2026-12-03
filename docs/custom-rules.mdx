@@ -1,0 +1,43 @@
+---
+title: "Your own rules"
+description: "Write, configure and test a project's own rules with the Check API"
+---
+
+Implement `Check`, hand it to `cli::run_with`, and test it with `testing::check_fixtures`; your rules then show up in `rules`, `measure`, `deslopfy.toml` and `lint-allow` like the built-in ones. Name the binary `cargo-<name>` and it runs as `cargo <name>`, with usage and error messages naming that command.
+
+A rule name is kebab-case (`unwrap-in-system`), not empty and not `lint-allow`, since it is written in `lint-allow(..)` and as a TOML key; reporting a rule your check does not declare in `rules()`, or a check that panics, stops the run with exit 2 and a message naming the rule and the file.
+
+Every rule says **what** (the message you pass to `Findings::report`), **why** it matters and **how to fix** it (`RuleInfo::new(name, tier, summary, why, fix)`, one sentence each). A custom finding prints as `what; why; fix` on one line, e.g. ``src/lib.rs:2:5: [println-in-lib] `println!` in a library; a library that prints writes to the caller's stdout, which it cannot silence; return the text or log it so the caller decides``. A rule with an empty `why` or `fix` is exit 2 unless `require-why-and-fix = false`; `testing::check_fixtures` fails the same way, and `check_fixtures_with(dir, checks, Explanations::Optional)` is the opt-out for that setting.
+
+```rust
+use deslopfy::syntax::ast::{self, AstNode as _};
+use deslopfy::{Check, Findings, RuleInfo, SourceFile, Tier};
+
+static RULES: [RuleInfo; 1] = [RuleInfo::new(
+    "println-in-lib",
+    Tier::Default,
+    "`println!` in `src/lib.rs`; return the text or log it",
+    "a library that prints writes to the caller's stdout, which it cannot silence",
+    "return the text or log it so the caller decides",
+)];
+struct NoPrintln;
+impl Check for NoPrintln {
+    fn rules(&self) -> &'static [RuleInfo] { &RULES }
+    fn check(&self, file: &SourceFile<'_>, out: &mut Findings<'_>) {
+        // walk file.tree(), call out.report(&node, "println-in-lib", "message")
+    }
+}
+fn main() -> std::process::ExitCode { deslopfy::cli::run_with(vec![Box::new(NoPrintln)]) }
+```
+
+`SourceFile` exposes `path()`, `text()`, `tree()`, `uses()` (name resolution), `crate_facts()` and `options()`; `Findings::in_test` and the `attrs`/`flow` helpers cover test detection and dataflow.
+
+- **Macro arms**: return `MacroArms::Read` from `Check::macro_arms` and `check` also runs on each `macro_rules!` arm rebuilt as a function body (`SourceFile::is_macro_arm()` tells which), with findings mapped into the macro; the built-in rules on errors, results, SQL, secrets, `select!` and tests use the same hook.
+- **Crate facts**: `CrateFacts::function_returns_result(name, arity)`, `method_returns_result`, `functions_named`, `diverges`, `reads_clock`, `calls_failing_helper`, `defines_type`, `defines_module` and `owns` answer what the built-in rules ask about the rest of the crate.
+- **Options**: an `[options.<your-rule>]` table in `deslopfy.toml` reaches your check as `file.options().custom("your-rule")`, a `toml::Table` (`deslopfy::toml` is the same version); a table for no declared rule is exit 2.
+- **Declared options**: `RuleInfo::with_options(&[("allowed-files", OptionKind::Strings)])` declares the keys of that table (`OptionKind`: bool, integer, string, list of strings); an undeclared key or a wrong type is exit 2, and a rule that declares none takes no table.
+- **Exemptions**: override `Check::exempts(&self, file, finding)` to say a finding of another rule is expected in your project (`finding.rule()`, `finding.token(file)` to look at the code); it is asked before `lint-allow` and never about core rules. `flow::declared_type(name, at)` gives the type a parameter or typed `let` was declared with, and `testing::check_fixtures_with_builtin` tests it next to the built-in rules. See `examples/exempt_rule.rs`.
+
+A fixture file uses `//@ rules: a, b`, `//@ config: <toml line>`, `//@ rust-version: <x.y>`, `//@ publish: false` (the package is not published; without it, it is, as cargo's default), `//@ file: src/x.rs` (code before the first one is `src/lib.rs`) and `//~ rule` at the end of a line (`//~ rule: some words` also requires the message to contain `some words`); every rule needs a failing and a clean case. A `//@ name:` that is not one of these is an error. A failure reads `fixture.rs:4 (src/lib.rs:2): ..`: the line in the fixture, then the line in its `//@ file:` section. See `examples/custom_rule.rs`.
+
+**The API is 0.x**: `deslopfy::syntax` re-exports a pinned `ra_ap_syntax`, which has no stable API, so updating it can break custom rules.
